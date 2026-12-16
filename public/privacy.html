@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Application Tracker</title>
+  <style>
+    :root { --bg: #f6f8fa; --card: #ffffff; --ink: #12202b; --mute: #5d7080; --line: #dde3ea; --acc: #059669; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0e1117; --card: #171b24; --ink: #eceff4; --mute: #9aa5b5; --line: #2a3140; --acc: #1fb57c; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 28px 18px 64px; }
+    main { max-width: 740px; margin: 0 auto; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 28px 30px; }
+    nav { font-size: 14px; margin-bottom: 18px; color: var(--mute); }
+    nav a, a { color: var(--acc); text-decoration: none; }
+    nav a:hover, a:hover { text-decoration: underline; }
+    h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.02em; }
+    .meta { color: var(--mute); font-size: 13px; margin: 0 0 22px; }
+    h2 { font-size: 17px; margin: 22px 0 8px; }
+    p, li { margin: 0 0 8px; }
+    ul { padding-left: 20px; margin: 0 0 12px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: color-mix(in srgb, var(--ink) 7%, transparent); padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav><a href="./">&larr; Back to Application Tracker</a> &middot; <a href="./privacy.html">Privacy policy</a> &middot; <a href="./terms.html">Terms of service</a></nav>
+    <h1>Privacy policy</h1>
+    <p class="meta">Application Tracker &middot; Last updated 16 December 2026</p>
+    <p>Application Tracker is a static web app run by Aseem Mehta (<a href="mailto:aseem.max@gmail.com">aseem.max@gmail.com</a>). It has no backend server and does not store your applications on my servers.</p>
+
+    <h2>Summary</h2>
+    <ul>
+      <li>Your applications stay in two SQLite files inside your own Google Drive. I cannot see them.</li>
+      <li>Google Analytics runs only if you click <strong>Allow</strong>.</li>
+      <li>I do not sell data, show ads, or harvest personal data.</li>
+    </ul>
+
+    <h2>Google Sign-In and Drive storage</h2>
+    <p>When you sign in with Google, the app requests one scope: <code>https://www.googleapis.com/auth/drive.file</code>.</p>
+    <ul>
+      <li>The app creates and updates only two files in your Google Drive: <code>application-tracker-current.sqlite</code> and <code>application-tracker-archive.sqlite</code>.</li>
+      <li>The app cannot view or edit any other files in your Drive.</li>
+      <li>The app reads your Drive storage quota numbers only to show used vs. total space in <strong>Settings</strong>.</li>
+      <li>Your OAuth access token stays in browser memory only. A temporary browser cache keeps edits safe if your session expires and is cleared when you click <strong>Sign out</strong>.</li>
+      <li>You can remove app access anytime at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+    </ul>
+    <p>Use of information from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use rules.</p>
+
+    <h2>Analytics (opt-in only)</h2>
+    <p>No analytics code loads unless you click <strong>Allow</strong>. If you allow it:</p>
+    <ul>
+      <li>Google Analytics 4 counts page views and records a <code>save_application</code> event (company name only) when you click Save.</li>
+      <li>No job links, job descriptions, emails, or Google account IDs are sent. Google signals and ad personalization are off.</li>
+      <li>Turn analytics off anytime in <strong>Settings &gt; Privacy</strong> to stop reporting and clear GA cookies.</li>
+    </ul>
+
+    <h2>Hosting and fonts</h2>
+    <ul>
+      <li><strong>GitHub Pages</strong> hosts the static website and may keep standard web server logs.</li>
+      <li><strong>Google Fonts</strong> serves the UI font when you open the page.</li>
+    </ul>
+  </main>
+</body>
+</html>
