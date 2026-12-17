@@ -1,10 +1,16 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directory: /
+    directory: "/"
     schedule:
       interval: weekly
+    groups:
+      vite:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+
   - package-ecosystem: github-actions
-    directory: /
+    directory: "/"
     schedule:
       interval: weekly

@@ -4,23 +4,20 @@ import { Applied } from './components/Applied.jsx';
 import { Archive } from './components/Archive.jsx';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import { ConsentBanner } from './components/Consent.jsx';
-import { Login } from './components/Login.jsx';
+import Login from './components/Login';
 import { Settings } from './components/Settings.jsx';
 import { initAnalytics, trackPageView, trackSaveApplication } from './lib/analytics.js';
-import { parseImportPayload } from './lib/data.js';
 import {
   closeDatabase,
   companyExists,
   countAll,
   deleteApplication,
   deleteOlderThan,
-  exportAllRows,
   insertApplication,
   listCompanies,
   moveOlderThan,
   moveOneById,
   updateApplication,
-  upsertMany,
 } from './lib/db.js';
 import { Drive, LS, NeedAuth } from './lib/storage.js';
 
@@ -55,7 +52,7 @@ export default function App() {
   const [archiveErr, setArchiveErr] = useState('');
 
   const [tab, setTab] = useState(parseHashTab);
-  const [theme, setTheme] = useState(() => LS.get('at-theme') || 'light');
+  const [theme, setTheme] = useState(() => LS.get('at-theme') || 'system');
 
   const [syncState, setSyncState] = useState('idle'); // 'idle' | 'syncing' | 'saved' | 'need-auth' | 'error'
   const [syncErr, setSyncErr] = useState('');
@@ -398,23 +395,6 @@ export default function App() {
     [ensureArchiveLoaded, bump, syncSlot, refreshStorageInfo]
   );
 
-  // JSON Export & Import
-  const handleExportJson = useCallback(() => {
-    const payload = {
-      v: 2,
-      exportedAt: new Date().toISOString(),
-      applications: exportAllRows(currentDbRef.current),
-      archivedApplications: archiveDbRef.current ? exportAllRows(archiveDbRef.current) : undefined,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `application-tracker-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, []);
-
   const handleImportJson = useCallback(
     parsed => {
       const rows = parseImportPayload(parsed);
@@ -438,14 +418,15 @@ export default function App() {
 
   const effectiveTheme = resolveTheme(theme);
 
-  if (!signedIn) {
+if (!signedIn) {
     return (
       <>
         <Login
-          busy={authBusy}
-          error={authErr}
-          configured={Drive.isConfigured()}
           onSignIn={handleSignIn}
+          theme={effectiveTheme}
+          onToggleTheme={() => setTheme(effectiveTheme === 'dark' ? 'light' : 'dark')}
+          loading={authBusy}
+          error={authErr}
         />
         <ConsentBanner />
       </>
@@ -490,7 +471,7 @@ export default function App() {
               ? 'Session expired'
               : syncState === 'error'
               ? 'Sync issue'
-              : 'Google Drive'}
+              : 'Connected'}
             {syncState === 'need-auth' && (
               <button type="button" className="mini-pill-btn" onClick={handleSignIn}>
                 Sign in
@@ -573,8 +554,6 @@ export default function App() {
             onRequestArchive={handleRequestArchiveByDate}
             onRequestCleanup={handleRequestCleanupByDate}
             onEnsureArchiveLoaded={() => ensureArchiveLoaded({ createIfMissing: false })}
-            onExportJson={handleExportJson}
-            onImportJson={handleImportJson}
             theme={theme}
             onThemeChange={setTheme}
           />
