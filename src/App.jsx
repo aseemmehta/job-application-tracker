@@ -5,6 +5,7 @@ import { Archive } from './components/Archive.jsx';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import { ConsentBanner } from './components/Consent.jsx';
 import Login from './components/Login';
+import './components/Login.css';
 import { Settings } from './components/Settings.jsx';
 import { initAnalytics, trackPageView, trackSaveApplication } from './lib/analytics.js';
 import {
@@ -28,6 +29,9 @@ const TABS = [
   { id: 'settings', label: 'Settings' },
 ];
 
+const SLOW_RESTORE_MS = 3500;
+const RESTORE_TIMEOUT_MS = 8000;
+
 function parseHashTab() {
   const cleaned = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0].toLowerCase();
   return TABS.some(t => t.id === cleaned) ? cleaned : 'applied';
@@ -40,11 +44,14 @@ function resolveTheme(mode) {
 
 export default function App() {
   const [signedIn, setSignedIn] = useState(false);
+  const [restoring, setRestoring] = useState(() => Drive.hasActiveToken());
+  const [slowRestore, setSlowRestore] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authErr, setAuthErr] = useState('');
 
   const currentDbRef = useRef(null);
   const archiveDbRef = useRef(null);
+  const restoringRef = useRef(false);
   const [revision, setRevision] = useState(0);
   const bump = useCallback(() => setRevision(r => r + 1), []);
 
@@ -164,6 +171,9 @@ export default function App() {
 
   // Google Login -> automatically opens/creates application-tracker-current.sqlite on Drive
   const handleSignIn = useCallback(async () => {
+    restoringRef.current = false;
+    setRestoring(false);
+    setSlowRestore(false);
     setAuthBusy(true);
     setAuthErr('');
     setSyncErr('');
@@ -229,6 +239,94 @@ export default function App() {
     };
   }, [signedIn, pullRemote]);
 
+  // Restore session on mount: fast local cache first for short refreshes,
+  // with slow-connection notice and timeout fallback for long refreshes.
+  useEffect(() => {
+    if (!Drive.hasActiveToken()) {
+      restoringRef.current = false;
+      setRestoring(false);
+      return;
+    }
+
+    let cancelled = false;
+    let timedOut = false;
+    restoringRef.current = true;
+    setRestoring(true);
+    setSlowRestore(false);
+    setSyncState('syncing');
+
+    const slowTimer = setTimeout(() => {
+      if (!cancelled && restoringRef.current) {
+        setSlowRestore(true);
+      }
+    }, SLOW_RESTORE_MS);
+
+    const timeoutTimer = setTimeout(() => {
+      if (!cancelled && restoringRef.current) {
+        timedOut = true;
+        restoringRef.current = false;
+        setRestoring(false);
+        setSyncState('syncing');
+      }
+    }, RESTORE_TIMEOUT_MS);
+
+    (async () => {
+      let hydratedFromCache = false;
+      try {
+        const cachedDb = await Drive.loadSlotFromCache('current');
+        if (!cancelled && cachedDb && !currentDbRef.current) {
+          currentDbRef.current = cachedDb;
+          hydratedFromCache = true;
+          restoringRef.current = false;
+          setRestoring(false);
+          setSignedIn(true);
+          setSyncState('syncing');
+          bump();
+        }
+
+        const { db } = await Drive.loadSlot('current', { createIfMissing: true });
+        if (cancelled) {
+          closeDatabase(db);
+          return;
+        }
+
+        if (hydratedFromCache && currentDbRef.current && currentDbRef.current !== db) {
+          closeDatabase(currentDbRef.current);
+        }
+        currentDbRef.current = db;
+        setSignedIn(true);
+        setSyncState('saved');
+        setSyncErr('');
+        bump();
+      } catch (e) {
+        if (cancelled) return;
+        if (e instanceof NeedAuth && !hydratedFromCache) {
+          setSignedIn(false);
+          setSyncState('idle');
+        } else if (!hydratedFromCache) {
+          setSyncState('error');
+          setSyncErr(e.message || 'Could not restore session from Google Drive.');
+        } else {
+          setSyncState('syncing');
+        }
+      } finally {
+        clearTimeout(slowTimer);
+        clearTimeout(timeoutTimer);
+        if (!cancelled) {
+          restoringRef.current = false;
+          if (!timedOut) setRestoring(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      restoringRef.current = false;
+      clearTimeout(slowTimer);
+      clearTimeout(timeoutTimer);
+    };
+  }, [bump]);
+
   const handleSyncNow = useCallback(async () => {
     if (!Drive.hasActiveToken()) {
       await handleSignIn();
@@ -243,6 +341,9 @@ export default function App() {
   }, [handleSignIn, pullRemote, syncSlot, refreshStorageInfo]);
 
   const handleSignOut = useCallback(async () => {
+    restoringRef.current = false;
+    setRestoring(false);
+    setSlowRestore(false);
     closeDatabase(currentDbRef.current);
     closeDatabase(archiveDbRef.current);
     currentDbRef.current = null;
@@ -395,20 +496,6 @@ export default function App() {
     [ensureArchiveLoaded, bump, syncSlot, refreshStorageInfo]
   );
 
-  const handleImportJson = useCallback(
-    parsed => {
-      const rows = parseImportPayload(parsed);
-      if (!rows) {
-        throw new Error('File does not look like an Application Tracker or job-radar JSON export.');
-      }
-      const imported = upsertMany(currentDbRef.current, rows);
-      bump();
-      syncSlot('current');
-      return imported;
-    },
-    [bump, syncSlot]
-  );
-
   const totalActive = useMemo(() => countAll(currentDbRef.current), [revision, signedIn]);
   const totalArchived = useMemo(
     () => (archiveDbRef.current ? countAll(archiveDbRef.current) : null),
@@ -418,7 +505,49 @@ export default function App() {
 
   const effectiveTheme = resolveTheme(theme);
 
-if (!signedIn) {
+  if (restoring) {
+    return (
+      <div className="login-page" data-theme={effectiveTheme}>
+        <div className="login-card">
+          <div
+            className="login-card-inner"
+            style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 14, padding: '44px 32px' }}
+          >
+            <span
+              className="sync-pill"
+              style={{ width: 22, height: 22, padding: 0, justifyContent: 'center', border: 'none', background: 'transparent' }}
+              aria-hidden="true"
+            >
+              <span
+                className="dot ok"
+                style={{ width: 14, height: 14, animationDuration: '1.3s' }}
+              />
+            </span>
+            <h1 className="login-title" style={{ margin: 0, fontSize: 22 }}>Application Tracker</h1>
+            <p className="muted" style={{ margin: 0 }}>
+              {slowRestore
+                ? 'Still checking Google Drive — your connection or file may be slow.'
+                : 'Restoring your session from Google Drive...'}
+            </p>
+            {slowRestore && (
+              <button
+                type="button"
+                className="mini"
+                onClick={() => {
+                  restoringRef.current = false;
+                  setRestoring(false);
+                }}
+              >
+                Go to sign in
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!signedIn) {
     return (
       <>
         <Login

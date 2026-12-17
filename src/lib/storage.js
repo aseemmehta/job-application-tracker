@@ -16,6 +16,15 @@ export const LS = {
   },
 };
 
+const SS = {
+  get: k => {
+    try { return sessionStorage.getItem(k); } catch { return null; }
+  },
+  set: (k, v) => {
+    try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch { /* ignore */ }
+  },
+};
+
 export const DRIVE_FILES = {
   current: 'application-tracker-current.sqlite',
   archive: 'application-tracker-archive.sqlite',
@@ -93,8 +102,8 @@ function fidKey(slot) {
 
 export const Drive = {
   cid: CLIENT_ID,
-  tok: '',
-  exp: 0,
+  tok: SS.get('at-tok') || '',
+  exp: Number(SS.get('at-exp')) || 0,
   fids: {
     current: LS.get(fidKey('current')),
     archive: LS.get(fidKey('archive')),
@@ -146,6 +155,8 @@ export const Drive = {
             if (res.error) return reject(new Error(res.error));
             this.tok = res.access_token;
             this.exp = now() + (res.expires_in - 60) * 1000;
+            SS.set('at-tok', this.tok);
+            SS.set('at-exp', String(this.exp));
             resolve();
           },
           error_callback: err => reject(new Error(err.type || 'Google sign-in was cancelled.')),
@@ -165,6 +176,8 @@ export const Drive = {
     if (res.status === 401) {
       this.tok = '';
       this.exp = 0;
+      SS.set('at-tok', null);
+      SS.set('at-exp', null);
       throw new NeedAuth('Session expired. Sign in with Google to sync.');
     }
     if (!res.ok) {
@@ -249,6 +262,22 @@ export const Drive = {
     this.seen[slot] = updated.modifiedTime || '';
     this.sizes[slot] = updated.size != null ? Number(updated.size) : bytes.byteLength;
     return updated;
+  },
+
+  /** Fast local-only hydration from IndexedDB cache for short refreshes. Returns Database or null. */
+  async loadSlotFromCache(slot) {
+    const cached = await SilentCache.get(slot);
+    if (!cached || !cached.bytes || cached.bytes.byteLength === 0) return null;
+    try {
+      const db = await openDatabase(cached.bytes);
+      this.sizes[slot] = cached.bytes.byteLength;
+      if (cached.seenModifiedTime) {
+        this.seen[slot] = cached.seenModifiedTime;
+      }
+      return db;
+    } catch {
+      return null;
+    }
   },
 
   /** Load a SQLite slot ('current' or 'archive') from Google Drive, reconciling any unsynced silent cache. */
@@ -424,6 +453,8 @@ export const Drive = {
     const token = this.tok;
     this.tok = '';
     this.exp = 0;
+    SS.set('at-tok', null);
+    SS.set('at-exp', null);
     this.seen = { current: '', archive: '' };
     this.sizes = { current: null, archive: null };
     this.fids = { current: null, archive: null };
