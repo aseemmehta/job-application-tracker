@@ -47,8 +47,8 @@ export class LlmError extends Error {
     super(userMessage);
     this.name = 'LlmError';
     this.code = code;
-    // 'MISSING_KEY' | 'MISSING_BASE_URL' | 'INSECURE_URL' | 'INVALID_KEY' | 'QUOTA_EXHAUSTED'
-    // | 'RATE_LIMITED' | 'CORS_OR_NETWORK' | 'PROVIDER_ERROR' | 'ABORTED' | 'PARSE_ERROR'
+    // 'MISSING_PROVIDER' | 'MISSING_KEY' | 'MISSING_BASE_URL' | 'INSECURE_URL' | 'INVALID_KEY'
+    // | 'QUOTA_EXHAUSTED' | 'RATE_LIMITED' | 'CORS_OR_NETWORK' | 'PROVIDER_ERROR' | 'ABORTED' | 'PARSE_ERROR'
     this.userMessage = userMessage;
     this.retryable = retryable;
     this.provider = provider;
@@ -57,12 +57,13 @@ export class LlmError extends Error {
 }
 
 export function getProviderMeta(providerId) {
-  return BYOK_PROVIDERS.find((p) => p.id === providerId) || BYOK_PROVIDERS[0];
+  if (!providerId) return null;
+  return BYOK_PROVIDERS.find((p) => p.id === providerId) || null;
 }
 
 export function classifyLlmFailure(provider, status, rawText = '', isNetworkError = false) {
   const lower = String(rawText || '').toLowerCase();
-  const name = getProviderMeta(provider)?.label || provider;
+  const name = getProviderMeta(provider)?.label || provider || 'the LLM provider';
 
   if (isNetworkError) {
     return new LlmError(
@@ -249,8 +250,15 @@ export async function scoreResumeWithByok({
   onBeforeSend,
   timeoutMs = 30000,
 }) {
-  const { provider = 'deepseek', apiKey = '', model = '', baseUrl = '' } = config || {};
+  const { provider = '', apiKey = '', model = '', baseUrl = '' } = config || {};
   const meta = getProviderMeta(provider);
+
+  if (!provider || !meta) {
+    throw new LlmError('MISSING_PROVIDER', 'Select an LLM provider in Settings to run LLM ATS Check.', {
+      retryable: false,
+      provider,
+    });
+  }
 
   if (!apiKey.trim()) {
     throw new LlmError('MISSING_KEY', 'Enter a BYOK API key for this session to run LLM ATS Check.', {

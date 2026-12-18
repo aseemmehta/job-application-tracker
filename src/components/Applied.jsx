@@ -1075,7 +1075,7 @@ export function Applied({
                                   disabled={isChecking || isLlmScoring}
                                   onClick={() => handleScoreWithByok(app)}
                                 >
-                                  {isLlmScoring ? 'LLM...' : hasByokKey ? 'LLM Check' : 'LLM Key'}
+                                  {isLlmScoring ? 'LLM Check' : 'LLM Check'}
                                 </button>
                               )}
                               {bestLlmScore != null && (

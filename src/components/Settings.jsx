@@ -44,7 +44,7 @@ export function readByokConfirmRedact() {
 }
 
 export function readByokConfig() {
-  let meta = { provider: 'deepseek', model: 'deepseek-flash', baseUrl: '' };
+  let meta = { provider: '', model: '', baseUrl: '' };
   let apiKey = '';
 
   try {
@@ -53,7 +53,7 @@ export function readByokConfig() {
       const parsed = JSON.parse(rawMeta);
       if (parsed && typeof parsed === 'object') {
         meta = {
-          provider: parsed.provider || 'deepseek',
+          provider: parsed.provider || '',
           model: parsed.model || '',
           baseUrl: parsed.baseUrl || '',
         };
@@ -85,7 +85,7 @@ export function saveByokConfig({ provider, model, baseUrl, apiKey }) {
     window.localStorage.setItem(
       BYOK_META_STORAGE_KEY,
       JSON.stringify({
-        provider: provider || 'deepseek',
+        provider: provider || '',
         model: model || '',
         baseUrl: baseUrl || '',
       })
@@ -230,7 +230,7 @@ export function SettingsByokBox({
 
   function handleProviderChange(e) {
     const provider = e.target.value;
-    const preset = getProviderMeta(provider);
+    const preset = provider ? getProviderMeta(provider) : null;
     updateConfig({
       provider,
       model: preset ? preset.defaultModel : '',
@@ -282,7 +282,7 @@ export function SettingsByokBox({
     }
   }
 
-  const activeProvider = getProviderMeta(config.provider);
+  const activeProvider = config.provider ? getProviderMeta(config.provider) : null;
 
   return (
     <section className="card" aria-labelledby="byok-settings-heading">
@@ -300,6 +300,7 @@ export function SettingsByokBox({
             type="button"
             disabled={
               testing ||
+              !config.provider ||
               !config.apiKey.trim() ||
               (activeProvider?.requiresBaseUrl && !config.baseUrl?.trim())
             }
@@ -332,6 +333,7 @@ export function SettingsByokBox({
           value={config.provider}
           onChange={handleProviderChange}
         >
+          <option value="">No selection</option>
           {BYOK_PROVIDERS.map(p => (
             <option key={p.id} value={p.id}>
               {p.label}
@@ -340,98 +342,102 @@ export function SettingsByokBox({
         </select>
       </div>
 
-      {activeProvider?.requiresBaseUrl && (
-        <div className="setting-row">
-          <div>
-            <strong>Base URL</strong>
-            <p className="muted">
-              OpenAI-compatible endpoint (e.g. <code>https://openrouter.ai/api/v1</code>). Must use{' '}
-              <code>https://</code> (or <code>http://localhost</code>).
-            </p>
+      {config.provider && (
+        <>
+          {activeProvider?.requiresBaseUrl && (
+            <div className="setting-row">
+              <div>
+                <strong>Base URL</strong>
+                <p className="muted">
+                  OpenAI-compatible endpoint (e.g. <code>https://openrouter.ai/api/v1</code>). Must use{' '}
+                  <code>https://</code> (or <code>http://localhost</code>).
+                </p>
+              </div>
+              <input
+                type="url"
+                aria-label="Custom OpenAI-compatible base URL"
+                placeholder="https://openrouter.ai/api/v1"
+                value={config.baseUrl || ''}
+                onChange={e => updateConfig({ baseUrl: e.target.value })}
+              />
+            </div>
+          )}
+
+          <div className="setting-row">
+            <div>
+              <strong>Model</strong>
+              <p className="muted">
+                Default: <code>{activeProvider?.defaultModel || 'enter model ID'}</code>
+              </p>
+            </div>
+            <input
+              type="text"
+              aria-label="LLM model name"
+              placeholder={activeProvider?.defaultModel || 'Model ID'}
+              value={config.model}
+              onChange={e => updateConfig({ model: e.target.value })}
+            />
           </div>
-          <input
-            type="url"
-            aria-label="Custom OpenAI-compatible base URL"
-            placeholder="https://openrouter.ai/api/v1"
-            value={config.baseUrl || ''}
-            onChange={e => updateConfig({ baseUrl: e.target.value })}
-          />
-        </div>
+
+          <div className="setting-row">
+            <div>
+              <strong>API Key (Session Only)</strong>
+              <p className="muted">
+                Stored in <code>sessionStorage</code> and cleared automatically when you close this tab.
+                Emails, phone numbers, and links are scrubbed on a best-effort basis before sending when redaction is enabled.
+              </p>
+            </div>
+            <div className="date-action">
+              <input
+                type={showKey ? 'text' : 'password'}
+                aria-label="BYOK API key"
+                placeholder="Paste your API key"
+                autoComplete="off"
+                value={config.apiKey}
+                onChange={e => updateConfig({ apiKey: e.target.value })}
+              />
+              <button type="button" onClick={() => setShowKey(s => !s)}>
+                {showKey ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <strong>Redact PII before sending</strong>
+              <p className="muted">
+                Scrub emails, phone numbers, and links from resume text before sending to your LLM provider.
+              </p>
+            </div>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={activeRedact}
+                onChange={e => handleRedactToggle(e.target.checked)}
+              />
+              <span>{activeRedact ? 'On' : 'Off'}</span>
+            </label>
+          </div>
+
+          <div className="setting-row">
+            <div>
+              <strong>Confirm redaction before each LLM Check</strong>
+              <p className="muted">
+                Show what was redacted (or if no identifiers were found) and ask to acknowledge before sending.
+              </p>
+            </div>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={activeConfirm}
+                disabled={!activeRedact}
+                onChange={e => handleConfirmToggle(e.target.checked)}
+              />
+              <span>{activeConfirm ? 'On' : 'Off'}</span>
+            </label>
+          </div>
+        </>
       )}
-
-      <div className="setting-row">
-        <div>
-          <strong>Model</strong>
-          <p className="muted">
-            Default: <code>{activeProvider?.defaultModel || 'enter model ID'}</code>
-          </p>
-        </div>
-        <input
-          type="text"
-          aria-label="LLM model name"
-          placeholder={activeProvider?.defaultModel || 'Model ID'}
-          value={config.model}
-          onChange={e => updateConfig({ model: e.target.value })}
-        />
-      </div>
-
-      <div className="setting-row">
-        <div>
-          <strong>API Key (Session Only)</strong>
-          <p className="muted">
-            Stored in <code>sessionStorage</code> and cleared automatically when you close this tab.
-            Emails, phone numbers, and links are scrubbed on a best-effort basis before sending when redaction is enabled.
-          </p>
-        </div>
-        <div className="date-action">
-          <input
-            type={showKey ? 'text' : 'password'}
-            aria-label="BYOK API key"
-            placeholder="Paste your API key"
-            autoComplete="off"
-            value={config.apiKey}
-            onChange={e => updateConfig({ apiKey: e.target.value })}
-          />
-          <button type="button" onClick={() => setShowKey(s => !s)}>
-            {showKey ? 'Hide' : 'Show'}
-          </button>
-        </div>
-      </div>
-
-      <div className="setting-row">
-        <div>
-          <strong>Redact PII before sending</strong>
-          <p className="muted">
-            Scrub emails, phone numbers, and links from resume text before sending to your LLM provider.
-          </p>
-        </div>
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={activeRedact}
-            onChange={e => handleRedactToggle(e.target.checked)}
-          />
-          <span>{activeRedact ? 'On' : 'Off'}</span>
-        </label>
-      </div>
-
-      <div className="setting-row">
-        <div>
-          <strong>Confirm redaction before each LLM Check</strong>
-          <p className="muted">
-            Show what was redacted (or if no identifiers were found) and ask to acknowledge before sending.
-          </p>
-        </div>
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={activeConfirm}
-            disabled={!activeRedact}
-            onChange={e => handleConfirmToggle(e.target.checked)}
-          />
-          <span>{activeConfirm ? 'On' : 'Off'}</span>
-        </label>
-      </div>
     </section>
   );
 }
