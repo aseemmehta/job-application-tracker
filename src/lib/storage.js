@@ -1,4 +1,5 @@
-/* Single-source Google Drive storage with two SQLite files (current + archive)
+/* Single-source Google Drive storage with two SQLite files (current + archive),
+   an app-owned Drive folder for unlimited resume storage (using the existing drive.file scope),
    and a silent local IndexedDB write-through cache for instant updates and token-expiry resilience. */
 import { CLIENT_ID } from '../config.js';
 import { now, uid } from './data.js';
@@ -30,10 +31,64 @@ export const DRIVE_FILES = {
   archive: 'application-tracker-archive.sqlite',
 };
 
+export const RESUME_FOLDER_NAME = 'Application Tracker Resumes';
+export const MAX_RESUME_BYTES = 10 * 1024 * 1024; // 10 MB per uploaded resume
+export const ALLOWED_RESUME_EXTENSIONS = ['.pdf', '.docx', '.txt'];
+export const RESUME_MIME_TYPES = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.txt': 'text/plain',
+};
+export const RESUME_ACCEPT =
+  '.pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain';
+
 const API = 'https://www.googleapis.com/drive/v3/files';
 const UP = 'https://www.googleapis.com/upload/drive/v3/files';
 const ABOUT_API = 'https://www.googleapis.com/drive/v3/about?fields=storageQuota';
 const SQLITE_MIME = 'application/x-sqlite3';
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+/* ---- Resume path & file helpers ---- */
+function escapeDriveQuery(val) {
+  return String(val || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export function sanitizeResumeFilename(rawName) {
+  const cleaned = String(rawName || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  return cleaned || 'resume.txt';
+}
+
+export function inferResumeMimeType(filename, reportedMime = '') {
+  const lower = String(filename || '').toLowerCase();
+  for (const ext of ALLOWED_RESUME_EXTENSIONS) {
+    if (lower.endsWith(ext)) return RESUME_MIME_TYPES[ext];
+  }
+  const mime = String(reportedMime || '').toLowerCase();
+  if (mime === 'application/pdf') return RESUME_MIME_TYPES['.pdf'];
+  if (mime === RESUME_MIME_TYPES['.docx']) return RESUME_MIME_TYPES['.docx'];
+  if (mime === 'text/plain') return RESUME_MIME_TYPES['.txt'];
+  return '';
+}
+
+export function buildResumeDrivePath(filename, folderName = RESUME_FOLDER_NAME) {
+  const safeFile = sanitizeResumeFilename(filename);
+  const safeFolder = String(folderName || '').replace(/^\/+|\/+$/g, '').trim();
+  return safeFolder ? `My Drive/${safeFolder}/${safeFile}` : `My Drive/${safeFile}`;
+}
+
+export function getDriveFileUrl(driveFileId) {
+  if (!driveFileId) return '';
+  return `https://drive.google.com/file/d/${encodeURIComponent(driveFileId)}/view`;
+}
+
+export function getDriveFolderUrl(folderId) {
+  if (!folderId) return '';
+  return `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
+}
 
 /* ---- Silent local write-through cache (IndexedDB) ---- */
 const IDB_NAME = 'app-tracker-cache';
@@ -95,7 +150,7 @@ export const SilentCache = {
   },
 };
 
-/* ---- Google Drive binary SQLite backend ---- */
+/* ---- Google Drive binary SQLite + resume storage backend ---- */
 function fidKey(slot) {
   return `at-fid-${slot}`;
 }
@@ -107,7 +162,10 @@ export const Drive = {
   fids: {
     current: LS.get(fidKey('current')),
     archive: LS.get(fidKey('archive')),
+    resumesFolder: LS.get(fidKey('resumes-folder')),
   },
+  resumesFolderName: RESUME_FOLDER_NAME,
+  _resumesFolderPromise: null,
   seen: {
     current: '',
     archive: '',
@@ -181,16 +239,26 @@ export const Drive = {
       throw new NeedAuth('Session expired. Sign in with Google to sync.');
     }
     if (!res.ok) {
-      throw new Error(`Google Drive error (${res.status}).`);
+      const err = new Error(`Google Drive error (${res.status}).`);
+      err.status = res.status;
+      throw err;
     }
     return res;
   },
 
   async getFileMeta(fileId) {
-    const res = await this.api(`${API}/${fileId}?fields=id,modifiedTime,size,trashed`);
-    const meta = await res.json();
-    if (meta.trashed) return null;
-    return meta;
+    if (!fileId) return null;
+    try {
+      const res = await this.api(
+        `${API}/${encodeURIComponent(fileId)}?fields=id,name,mimeType,modifiedTime,size,trashed,parents,webViewLink`
+      );
+      const meta = await res.json();
+      if (meta.trashed) return null;
+      return meta;
+    } catch (e) {
+      if (e.status === 404) return null;
+      throw e;
+    }
   },
 
   async findFile(slot) {
@@ -209,7 +277,7 @@ export const Drive = {
       LS.set(fidKey(slot), null);
     }
 
-    const q = encodeURIComponent(`name='${fileName}' and trashed=false`);
+    const q = encodeURIComponent(`name='${escapeDriveQuery(fileName)}' and trashed=false`);
     const res = await this.api(`${API}?q=${q}&fields=files(id,modifiedTime,size)&orderBy=modifiedTime desc`);
     const data = await res.json();
     if (data.files && data.files[0]) {
@@ -223,7 +291,7 @@ export const Drive = {
   },
 
   async downloadBytes(fileId) {
-    const res = await this.api(`${API}/${fileId}?alt=media`);
+    const res = await this.api(`${API}/${encodeURIComponent(fileId)}?alt=media`);
     return new Uint8Array(await res.arrayBuffer());
   },
 
@@ -423,8 +491,264 @@ export const Drive = {
     return remoteDb;
   },
 
-  /** Fetch user's total Google storage quota + Drive file sizes for Settings. */
-  async getStorageInfo() {
+  /* ---- Resume folder & file storage (uses existing drive.file scope) ---- */
+
+  /** Locate the app-owned "Application Tracker Resumes" folder without creating it. */
+  async findResumesFolder() {
+    if (this.fids.resumesFolder) {
+      try {
+        const meta = await this.getFileMeta(this.fids.resumesFolder);
+        if (meta && meta.mimeType === FOLDER_MIME) {
+          this.resumesFolderName = meta.name || RESUME_FOLDER_NAME;
+          return meta;
+        }
+      } catch (e) {
+        if (e instanceof NeedAuth) throw e;
+      }
+      this.fids.resumesFolder = null;
+      LS.set(fidKey('resumes-folder'), null);
+    }
+
+    const q = encodeURIComponent(
+      `name='${escapeDriveQuery(RESUME_FOLDER_NAME)}' and mimeType='${FOLDER_MIME}' and trashed=false`
+    );
+    const res = await this.api(
+      `${API}?q=${q}&fields=files(id,name,mimeType,modifiedTime,webViewLink)&orderBy=modifiedTime desc`
+    );
+    const data = await res.json();
+    if (data.files && data.files[0]) {
+      const meta = data.files[0];
+      this.fids.resumesFolder = meta.id;
+      this.resumesFolderName = meta.name || RESUME_FOLDER_NAME;
+      LS.set(fidKey('resumes-folder'), meta.id);
+      return meta;
+    }
+    return null;
+  },
+
+  /** Find or create the app-owned resumes folder (deduplicated across concurrent uploads). */
+  async ensureResumesFolder() {
+    if (this._resumesFolderPromise) return this._resumesFolderPromise;
+
+    const task = async () => {
+      const existing = await this.findResumesFolder();
+      if (existing) {
+        return {
+          id: existing.id,
+          name: existing.name || RESUME_FOLDER_NAME,
+          path: `My Drive/${existing.name || RESUME_FOLDER_NAME}`,
+          url: existing.webViewLink || getDriveFolderUrl(existing.id),
+        };
+      }
+
+      const res = await this.api(`${API}?fields=id,name,mimeType,modifiedTime,webViewLink`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify({
+          name: RESUME_FOLDER_NAME,
+          mimeType: FOLDER_MIME,
+        }),
+      });
+      const created = await res.json();
+      this.fids.resumesFolder = created.id;
+      this.resumesFolderName = created.name || RESUME_FOLDER_NAME;
+      LS.set(fidKey('resumes-folder'), created.id);
+      return {
+        id: created.id,
+        name: this.resumesFolderName,
+        path: `My Drive/${this.resumesFolderName}`,
+        url: created.webViewLink || getDriveFolderUrl(created.id),
+      };
+    };
+
+    this._resumesFolderPromise = task().finally(() => {
+      this._resumesFolderPromise = null;
+    });
+    return this._resumesFolderPromise;
+  },
+
+  async getResumesFolderInfo() {
+    const meta = await this.findResumesFolder();
+    if (!meta) return null;
+    const name = meta.name || RESUME_FOLDER_NAME;
+    return {
+      id: meta.id,
+      name,
+      path: `My Drive/${name}`,
+      url: meta.webViewLink || getDriveFolderUrl(meta.id),
+    };
+  },
+
+  /** Build a human-readable Drive path for a file accessible under drive.file. */
+  async resolveDrivePath(fileMeta, fallbackFilename = '') {
+    const name = sanitizeResumeFilename(fileMeta?.name || fallbackFilename);
+    const parentId = Array.isArray(fileMeta?.parents) ? fileMeta.parents[0] : '';
+    if (!parentId) return buildResumeDrivePath(name, '');
+    if (parentId === this.fids.resumesFolder) {
+      return buildResumeDrivePath(name, this.resumesFolderName || RESUME_FOLDER_NAME);
+    }
+    try {
+      const parent = await this.getFileMeta(parentId);
+      if (parent && parent.name) {
+        return buildResumeDrivePath(name, parent.name);
+      }
+    } catch (e) {
+      if (e instanceof NeedAuth) throw e;
+    }
+    return buildResumeDrivePath(name, '');
+  },
+
+  /** Upload a PDF, DOCX, or TXT resume into the user's Google Drive resumes folder. */
+  async uploadResume(fileOrBlob, { customFilename = '', folderId = null } = {}) {
+    if (!fileOrBlob) throw new Error('Select a resume file to upload.');
+    const rawName = customFilename || fileOrBlob.name || 'resume.txt';
+    const filename = sanitizeResumeFilename(rawName);
+    const mimeType = inferResumeMimeType(filename, fileOrBlob.type);
+    if (!mimeType) {
+      throw new Error('Unsupported file format. Upload a PDF, DOCX, or TXT resume.');
+    }
+    if (fileOrBlob.size === 0) {
+      throw new Error('The selected resume file is empty.');
+    }
+    if (fileOrBlob.size > MAX_RESUME_BYTES) {
+      throw new Error('Resume file is too large (max 10 MB).');
+    }
+
+    const folder = folderId
+      ? { id: folderId, name: this.resumesFolderName || RESUME_FOLDER_NAME }
+      : await this.ensureResumesFolder();
+
+    const boundary = 'at_res_' + uid();
+    const metadata = JSON.stringify({
+      name: filename,
+      mimeType,
+      parents: [folder.id],
+    });
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+      metadata,
+      `\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+      fileOrBlob,
+      `\r\n--${boundary}--\r\n`,
+    ]);
+
+    const res = await this.api(
+      `${UP}?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,parents,webViewLink`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body,
+      }
+    );
+    const created = await res.json();
+    const ts = created.modifiedTime ? Date.parse(created.modifiedTime) || now() : now();
+    const drivePath = buildResumeDrivePath(created.name || filename, folder.name);
+
+    return {
+      driveFileId: created.id,
+      driveFolderId: folder.id,
+      drivePath,
+      filename: created.name || filename,
+      mimeType: created.mimeType || mimeType,
+      sizeBytes: created.size != null ? Number(created.size) : fileOrBlob.size,
+      uploadedAt: ts,
+      modifiedTime: created.modifiedTime || '',
+      webViewLink: created.webViewLink || getDriveFileUrl(created.id),
+    };
+  },
+
+  async downloadResumeBytes(driveFileId) {
+    if (!driveFileId) throw new Error('Missing Google Drive file reference.');
+    return this.downloadBytes(driveFileId);
+  },
+
+  /** Rename a resume stored in Google Drive and return updated metadata + path. */
+  async renameResumeFile(driveFileId, newFilename) {
+    if (!driveFileId) throw new Error('Missing Google Drive file reference.');
+    const safeName = sanitizeResumeFilename(newFilename);
+    const res = await this.api(
+      `${API}/${encodeURIComponent(driveFileId)}?fields=id,name,mimeType,modifiedTime,size,parents,webViewLink`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify({ name: safeName }),
+      }
+    );
+    const updated = await res.json();
+    const drivePath = await this.resolveDrivePath(updated, safeName);
+    return {
+      driveFileId: updated.id,
+      filename: updated.name || safeName,
+      mimeType: updated.mimeType || '',
+      sizeBytes: updated.size != null ? Number(updated.size) : null,
+      modifiedTime: updated.modifiedTime || '',
+      drivePath,
+      webViewLink: updated.webViewLink || getDriveFileUrl(updated.id),
+    };
+  },
+
+  /** Move a resume file to Drive Trash (default) or permanently delete it. Returns true if updated/deleted. */
+  async deleteResumeFile(driveFileId, { permanent = false } = {}) {
+    if (!driveFileId) return false;
+    try {
+      if (permanent) {
+        await this.api(`${API}/${encodeURIComponent(driveFileId)}`, { method: 'DELETE' });
+      } else {
+        await this.api(`${API}/${encodeURIComponent(driveFileId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+          body: JSON.stringify({ trashed: true }),
+        });
+      }
+      return true;
+    } catch (e) {
+      if (e.status === 404) return false;
+      throw e;
+    }
+  },
+
+  /** Verify whether a linked Drive resume file still exists and is not trashed. */
+  async verifyResumeFile(driveFileId) {
+    const meta = await this.getFileMeta(driveFileId);
+    if (!meta) return { exists: false };
+    const drivePath = await this.resolveDrivePath(meta);
+    return {
+      exists: true,
+      driveFileId: meta.id,
+      filename: meta.name,
+      mimeType: meta.mimeType || '',
+      sizeBytes: meta.size != null ? Number(meta.size) : null,
+      modifiedTime: meta.modifiedTime || '',
+      drivePath,
+      webViewLink: meta.webViewLink || getDriveFileUrl(meta.id),
+    };
+  },
+
+  /** List non-trashed resume files inside the app-owned resumes folder. */
+  async listDriveResumes() {
+    const folder = await this.findResumesFolder();
+    if (!folder) return [];
+
+    const q = encodeURIComponent(`'${escapeDriveQuery(folder.id)}' in parents and trashed=false`);
+    const res = await this.api(
+      `${API}?q=${q}&pageSize=100&fields=files(id,name,mimeType,size,modifiedTime,parents,webViewLink)&orderBy=modifiedTime desc`
+    );
+    const data = await res.json();
+    const folderName = folder.name || RESUME_FOLDER_NAME;
+    return (data.files || []).map(f => ({
+      driveFileId: f.id,
+      driveFolderId: folder.id,
+      drivePath: buildResumeDrivePath(f.name, folderName),
+      filename: f.name,
+      mimeType: f.mimeType || '',
+      sizeBytes: f.size != null ? Number(f.size) : 0,
+      modifiedTime: f.modifiedTime || '',
+      webViewLink: f.webViewLink || getDriveFileUrl(f.id),
+    }));
+  },
+
+  /** Fetch user's total Google storage quota + SQLite and Resume file sizes for Settings. */
+  async getStorageInfo(resumesList = null) {
     const res = await this.api(ABOUT_API);
     const about = await res.json();
     const q = about.storageQuota || {};
@@ -439,12 +763,32 @@ export const Drive = {
       }
     }
 
+    let resumesCount = 0;
+    let resumesTotalBytes = 0;
+    if (Array.isArray(resumesList)) {
+      resumesCount = resumesList.length;
+      resumesTotalBytes = resumesList.reduce((acc, r) => acc + (Number(r?.sizeBytes) || 0), 0);
+    } else if (this.fids.resumesFolder) {
+      try {
+        const files = await this.listDriveResumes();
+        resumesCount = files.length;
+        resumesTotalBytes = files.reduce((acc, f) => acc + (Number(f.sizeBytes) || 0), 0);
+      } catch {
+        resumesCount = null;
+        resumesTotalBytes = null;
+      }
+    }
+
     return {
       usage: q.usage != null ? Number(q.usage) : null,
       usageInDrive: q.usageInDrive != null ? Number(q.usageInDrive) : null,
       limit: q.limit != null ? Number(q.limit) : null,
       currentFileSize: this.sizes.current,
       archiveFileSize: archiveSize,
+      resumesCount,
+      resumesTotalBytes,
+      resumesFolderPath: `My Drive/${this.resumesFolderName || RESUME_FOLDER_NAME}`,
+      resumesFolderUrl: this.fids.resumesFolder ? getDriveFolderUrl(this.fids.resumesFolder) : '',
     };
   },
 
@@ -457,9 +801,12 @@ export const Drive = {
     SS.set('at-exp', null);
     this.seen = { current: '', archive: '' };
     this.sizes = { current: null, archive: null };
-    this.fids = { current: null, archive: null };
+    this.fids = { current: null, archive: null, resumesFolder: null };
+    this.resumesFolderName = RESUME_FOLDER_NAME;
+    this._resumesFolderPromise = null;
     LS.set(fidKey('current'), null);
     LS.set(fidKey('archive'), null);
+    LS.set(fidKey('resumes-folder'), null);
     await SilentCache.clearAll();
     if (token && window.google?.accounts?.oauth2?.revoke) {
       try { window.google.accounts.oauth2.revoke(token, () => {}); } catch { /* ignore */ }

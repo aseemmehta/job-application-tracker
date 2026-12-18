@@ -6,24 +6,37 @@ import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import { ConsentBanner } from './components/Consent.jsx';
 import Login from './components/Login';
 import './components/Login.css';
-import { Settings } from './components/Settings.jsx';
+import OnboardingModal, {
+  hasCompletedOnboarding,
+  markOnboardingComplete,
+} from './components/OnboardingModal.jsx';
+import { Resumes } from './components/Resumes.jsx';
+import { Settings, readAtsEnabled, readByokConfig } from './components/Settings.jsx';
 import { initAnalytics, trackPageView, trackSaveApplication } from './lib/analytics.js';
 import {
   closeDatabase,
   companyExists,
   countAll,
+  countApplicationsUsingResume,
+  countResumes,
   deleteApplication,
   deleteOlderThan,
+  deleteResume,
   insertApplication,
+  insertResume,
   listCompanies,
+  listResumes,
   moveOlderThan,
   moveOneById,
+  setResumeAtsActive,
   updateApplication,
+  updateResume,
 } from './lib/db.js';
 import { Drive, LS, NeedAuth } from './lib/storage.js';
 
 const TABS = [
   { id: 'applied', label: 'Applied' },
+  { id: 'resumes', label: 'Resumes' },
   { id: 'analytics', label: 'Analytics' },
   { id: 'archive', label: 'Archive' },
   { id: 'settings', label: 'Settings' },
@@ -69,6 +82,12 @@ export default function App() {
 
   const [dialog, setDialog] = useState(null);
 
+  const [atsEnabled, setAtsEnabled] = useState(() => readAtsEnabled());
+  const [byokConfig, setByokConfig] = useState(() => readByokConfig());
+  const [driveHydrated, setDriveHydrated] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
   useEffect(() => {
     initAnalytics();
   }, []);
@@ -104,7 +123,8 @@ export default function App() {
     if (!Drive.hasActiveToken()) return;
     setStorageLoading(true);
     try {
-      const info = await Drive.getStorageInfo();
+      const resumesMeta = currentDbRef.current ? listResumes(currentDbRef.current, { includeText: false }) : null;
+      const info = await Drive.getStorageInfo(resumesMeta);
       setStorageInfo(info);
     } catch (e) {
       if (e instanceof NeedAuth) {
@@ -116,7 +136,6 @@ export default function App() {
     }
   }, []);
 
-  // Lazy-load archive SQLite database from Drive only when needed
   const ensureArchiveLoaded = useCallback(async ({ createIfMissing = false } = {}) => {
     if (archiveDbRef.current) return archiveDbRef.current;
     setArchiveLoading(true);
@@ -145,7 +164,6 @@ export default function App() {
     }
   }, [signedIn, tab, archiveLoading, ensureArchiveLoaded]);
 
-  // Persist a slot via silent write-through cache -> Google Drive
   const syncSlot = useCallback(
     slot => {
       const ref = slot === 'archive' ? archiveDbRef : currentDbRef;
@@ -169,7 +187,6 @@ export default function App() {
     [bump]
   );
 
-  // Google Login -> automatically opens/creates application-tracker-current.sqlite on Drive
   const handleSignIn = useCallback(async () => {
     restoringRef.current = false;
     setRestoring(false);
@@ -182,13 +199,14 @@ export default function App() {
       if (!currentDbRef.current) {
         const { db } = await Drive.loadSlot('current', { createIfMissing: true });
         currentDbRef.current = db;
+        setDriveHydrated(true);
         bump();
       } else {
-        // Re-auth after token expiry: flush any pending writes cleanly
         await syncSlot('current');
         if (archiveDbRef.current) {
           await syncSlot('archive');
         }
+        setDriveHydrated(true);
       }
       setSignedIn(true);
       setSyncState('saved');
@@ -200,7 +218,6 @@ export default function App() {
     }
   }, [bump, syncSlot]);
 
-  // Re-pull remote changes on window focus
   const pullRemote = useCallback(async () => {
     if (!signedIn || !Drive.hasActiveToken() || !currentDbRef.current) return;
     try {
@@ -239,8 +256,6 @@ export default function App() {
     };
   }, [signedIn, pullRemote]);
 
-  // Restore session on mount: fast local cache first for short refreshes,
-  // with slow-connection notice and timeout fallback for long refreshes.
   useEffect(() => {
     if (!Drive.hasActiveToken()) {
       restoringRef.current = false;
@@ -294,6 +309,7 @@ export default function App() {
           closeDatabase(currentDbRef.current);
         }
         currentDbRef.current = db;
+        setDriveHydrated(true);
         setSignedIn(true);
         setSyncState('saved');
         setSyncErr('');
@@ -350,6 +366,7 @@ export default function App() {
     archiveDbRef.current = null;
     await Drive.signOut();
     setSignedIn(false);
+    setDriveHydrated(false);
     setStorageInfo(null);
     setSyncState('idle');
     setSyncErr('');
@@ -357,7 +374,6 @@ export default function App() {
     bump();
   }, [bump]);
 
-  // Applied CRUD
   const handleAdd = useCallback(
     payload => {
       const db = currentDbRef.current;
@@ -412,7 +428,86 @@ export default function App() {
     });
   }, [bump, syncSlot]);
 
-  // Archive actions
+  const handleAddResumeRecord = useCallback(
+    payload => {
+      const db = currentDbRef.current;
+      if (!db) return null;
+      const saved = insertResume(db, payload);
+      bump();
+      syncSlot('current');
+      refreshStorageInfo();
+      return saved;
+    },
+    [bump, syncSlot, refreshStorageInfo]
+  );
+
+  const handleUpdateResumeRecord = useCallback(
+    (id, patch) => {
+      const db = currentDbRef.current;
+      if (!db) return null;
+      const updated = updateResume(db, id, patch);
+      if (!updated) return null;
+      bump();
+      syncSlot('current');
+      refreshStorageInfo();
+      return updated;
+    },
+    [bump, syncSlot, refreshStorageInfo]
+  );
+
+  const handleToggleResumeAts = useCallback(
+    (id, active, extractedText = undefined) => {
+      if (!atsEnabled) return null;
+      const db = currentDbRef.current;
+      if (!db) return null;
+      const updated = setResumeAtsActive(db, id, active, extractedText);
+      if (!updated) return null;
+      bump();
+      syncSlot('current');
+      return updated;
+    },
+    [atsEnabled, bump, syncSlot]
+  );
+
+  const handleRequestDeleteResume = useCallback(
+    resume => {
+      const db = currentDbRef.current;
+      if (!db || !resume) return;
+      const linkedCount = countApplicationsUsingResume(db, resume.id);
+      const pathText = resume.drivePath ? ` (${resume.drivePath})` : '';
+      const linkedNote =
+        linkedCount > 0
+          ? ` ${linkedCount} active application${linkedCount === 1 ? '' : 's'} will keep the recorded filename and Drive path snapshot.`
+          : '';
+
+      setDialog({
+        title: 'Delete resume?',
+        message: `Move "${resume.filename}"${pathText} to Google Drive Trash and remove it from your tracker?${linkedNote}`,
+        confirmLabel: 'Delete',
+        danger: true,
+        onConfirm: async () => {
+          setDialog(null);
+          try {
+            if (resume.driveFileId && Drive.hasActiveToken()) {
+              await Drive.deleteResumeFile(resume.driveFileId, { permanent: false });
+            }
+          } catch (e) {
+            if (e instanceof NeedAuth) {
+              setSyncState('need-auth');
+              setSyncErr('Session expired. Sign in with Google to update Google Drive.');
+              return;
+            }
+          }
+          deleteResume(currentDbRef.current, resume.id, { unlinkApplications: true });
+          bump();
+          await syncSlot('current');
+          await refreshStorageInfo();
+        },
+      });
+    },
+    [bump, syncSlot, refreshStorageInfo]
+  );
+
   const handleRestoreFromArchive = useCallback(
     app => {
       if (!archiveDbRef.current || !currentDbRef.current) return;
@@ -439,7 +534,6 @@ export default function App() {
     });
   }, [bump, syncSlot]);
 
-  // Settings: Archive by date & Cleanup by date
   const handleRequestArchiveByDate = useCallback(
     ({ cutoffDate, cutoffTs, count, onDone }) => {
       setDialog({
@@ -501,7 +595,33 @@ export default function App() {
     () => (archiveDbRef.current ? countAll(archiveDbRef.current) : null),
     [revision, signedIn]
   );
+  const totalResumes = useMemo(() => countResumes(currentDbRef.current), [revision, signedIn]);
   const activeCompanies = useMemo(() => listCompanies(currentDbRef.current), [revision, signedIn]);
+  const resumes = useMemo(
+    () => (currentDbRef.current ? listResumes(currentDbRef.current, { includeText: false }) : []),
+    [revision, signedIn]
+  );
+
+  const userKey = LS.get('at-user-sub') || LS.get('at-user-email') || 'default-user';
+
+  useEffect(() => {
+    if (!signedIn || restoring || !driveHydrated || !userKey) return;
+
+    if (hasCompletedOnboarding(userKey)) {
+      setOnboardingOpen(false);
+      return;
+    }
+
+    if (totalResumes > 0 || totalActive > 0) {
+      markOnboardingComplete(userKey);
+      setOnboardingOpen(false);
+      return;
+    }
+
+    if (!onboardingDismissed) {
+      setOnboardingOpen(true);
+    }
+  }, [signedIn, restoring, driveHydrated, userKey, totalResumes, totalActive, onboardingDismissed]);
 
   const effectiveTheme = resolveTheme(theme);
 
@@ -644,10 +764,30 @@ export default function App() {
             db={currentDbRef.current}
             revision={revision}
             companies={activeCompanies}
+            resumes={resumes}
             totalActive={totalActive}
             onAdd={handleAdd}
             onUpdate={handleUpdate}
+            onUpdateResume={handleUpdateResumeRecord}
             onDelete={handleRequestDeleteActive}
+            onNavigateResumes={() => navigate('resumes')}
+            onNavigateSettings={() => navigate('settings')}
+            atsEnabled={atsEnabled}
+            byokConfig={byokConfig}
+            onSaveSessionByokConfig={setByokConfig}
+          />
+        )}
+
+        {tab === 'resumes' && (
+          <Resumes
+            db={currentDbRef.current}
+            revision={revision}
+            onAddResume={handleAddResumeRecord}
+            onUpdateResume={handleUpdateResumeRecord}
+            onToggleAts={handleToggleResumeAts}
+            onDeleteResume={handleRequestDeleteResume}
+            atsEnabled={atsEnabled}
+            byokConfig={byokConfig}
           />
         )}
 
@@ -674,6 +814,7 @@ export default function App() {
             revision={revision}
             totalActive={totalActive}
             totalArchived={totalArchived}
+            totalResumes={totalResumes}
             storageInfo={storageInfo}
             storageLoading={storageLoading}
             syncErr={syncErr}
@@ -685,6 +826,11 @@ export default function App() {
             onEnsureArchiveLoaded={() => ensureArchiveLoaded({ createIfMissing: false })}
             theme={theme}
             onThemeChange={setTheme}
+            atsEnabled={atsEnabled}
+            onAtsEnabledChange={setAtsEnabled}
+            byokConfig={byokConfig}
+            onByokConfigChange={setByokConfig}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
           />
         )}
 
@@ -707,6 +853,25 @@ export default function App() {
         danger={Boolean(dialog?.danger)}
         onConfirm={() => dialog?.onConfirm && dialog.onConfirm()}
         onCancel={() => setDialog(null)}
+      />
+
+      <OnboardingModal
+        isOpen={onboardingOpen}
+        userKey={userKey}
+        atsEnabled={atsEnabled}
+        onToggleAts={setAtsEnabled}
+        theme={theme}
+        onChangeTheme={setTheme}
+        resumeCount={totalResumes}
+        onUploadResumeClick={() => {
+          setOnboardingOpen(false);
+          setOnboardingDismissed(true);
+          navigate('resumes');
+        }}
+        onClose={() => {
+          setOnboardingOpen(false);
+          setOnboardingDismissed(true);
+        }}
       />
     </div>
   );

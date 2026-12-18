@@ -2,9 +2,10 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // Content-Security-Policy, added to the built page only (the dev server needs inline scripts).
-// Includes 'wasm-unsafe-eval' and connect-src 'self' for sql.js WebAssembly loading.
+// Includes 'wasm-unsafe-eval' for sql.js WebAssembly and worker-src blob: for pdfjs-dist worker.
 const CSP = [
   "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client https://www.googletagmanager.com/gtag/js",
+  "worker-src 'self' blob:",
   "img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com",
   "object-src 'none'",
   "base-uri 'none'",
