@@ -11,7 +11,7 @@ import OnboardingModal, {
   markOnboardingComplete,
 } from './components/OnboardingModal.jsx';
 import { Resumes } from './components/Resumes.jsx';
-import { Settings, readAtsEnabled, readByokConfig } from './components/Settings.jsx';
+import { Settings, readAtsEnabled, readByokConfig, saveByokConfig } from './components/Settings.jsx';
 import { initAnalytics, trackPageView, trackSaveApplication } from './lib/analytics.js';
 import {
   closeDatabase,
@@ -76,6 +76,7 @@ export default function App() {
 
   const [syncState, setSyncState] = useState('idle'); // 'idle' | 'syncing' | 'saved' | 'need-auth' | 'error'
   const [syncErr, setSyncErr] = useState('');
+  const pendingSyncCountRef = useRef(0);
 
   const [storageInfo, setStorageInfo] = useState(null);
   const [storageLoading, setStorageLoading] = useState(false);
@@ -168,13 +169,18 @@ export default function App() {
     slot => {
       const ref = slot === 'archive' ? archiveDbRef : currentDbRef;
       if (!ref.current) return Promise.resolve();
+      pendingSyncCountRef.current += 1;
       setSyncState('syncing');
       setSyncErr('');
       return Drive.saveSlot(slot, () => ref.current, bump)
         .then(() => {
-          setSyncState('saved');
+          pendingSyncCountRef.current = Math.max(0, pendingSyncCountRef.current - 1);
+          if (pendingSyncCountRef.current === 0) {
+            setSyncState('saved');
+          }
         })
         .catch(e => {
+          pendingSyncCountRef.current = Math.max(0, pendingSyncCountRef.current - 1);
           if (e instanceof NeedAuth) {
             setSyncState('need-auth');
             setSyncErr('Session expired. Sign in with Google to save changes to Drive.');
@@ -265,6 +271,7 @@ export default function App() {
 
     let cancelled = false;
     let timedOut = false;
+    let allowLateCommit = false;
     restoringRef.current = true;
     setRestoring(true);
     setSlowRestore(false);
@@ -279,9 +286,14 @@ export default function App() {
     const timeoutTimer = setTimeout(() => {
       if (!cancelled && restoringRef.current) {
         timedOut = true;
+        // Keep restore running in background, but only commit its result if the
+        // user is still on the pre-sign-in screen (no local DB/session yet).
+        allowLateCommit = !currentDbRef.current && !signedIn;
         restoringRef.current = false;
         setRestoring(false);
-        setSyncState('syncing');
+        if (!allowLateCommit) {
+          setSyncState('syncing');
+        }
       }
     }, RESTORE_TIMEOUT_MS);
 
@@ -289,7 +301,11 @@ export default function App() {
       let hydratedFromCache = false;
       try {
         const cachedDb = await Drive.loadSlotFromCache('current');
-        if (!cancelled && cachedDb && !currentDbRef.current) {
+        if (cancelled) {
+          closeDatabase(cachedDb);
+          return;
+        }
+        if (cachedDb && !currentDbRef.current) {
           currentDbRef.current = cachedDb;
           hydratedFromCache = true;
           restoringRef.current = false;
@@ -305,9 +321,21 @@ export default function App() {
           return;
         }
 
+        // If the user manually signed in after a timeout, don't clobber that session.
+        if (timedOut && !allowLateCommit) {
+          closeDatabase(db);
+          return;
+        }
+
         if (hydratedFromCache && currentDbRef.current && currentDbRef.current !== db) {
           closeDatabase(currentDbRef.current);
         }
+        if (!hydratedFromCache && currentDbRef.current && currentDbRef.current !== db) {
+          // A manual sign-in won the race after timeout; keep its DB.
+          closeDatabase(db);
+          return;
+        }
+
         currentDbRef.current = db;
         setDriveHydrated(true);
         setSignedIn(true);
@@ -316,6 +344,7 @@ export default function App() {
         bump();
       } catch (e) {
         if (cancelled) return;
+        if (timedOut && !allowLateCommit) return;
         if (e instanceof NeedAuth && !hydratedFromCache) {
           setSignedIn(false);
           setSyncState('idle');
@@ -341,7 +370,7 @@ export default function App() {
       clearTimeout(slowTimer);
       clearTimeout(timeoutTimer);
     };
-  }, [bump]);
+  }, [bump, signedIn]);
 
   const handleSyncNow = useCallback(async () => {
     if (!Drive.hasActiveToken()) {
@@ -525,11 +554,21 @@ export default function App() {
       message: `Permanently delete ${app.company} — ${app.title} from Archive?`,
       confirmLabel: 'Delete',
       danger: true,
-      onConfirm: () => {
+      onConfirm: async () => {
+        setDialog(null);
         deleteApplication(archiveDbRef.current, app.id);
         bump();
-        syncSlot('archive');
-        setDialog(null);
+        try {
+          await syncSlot('archive');
+        } catch (e) {
+          if (e instanceof NeedAuth) {
+            setSyncState('need-auth');
+            setSyncErr('Session expired. Sign in with Google to sync archive deletion.');
+          } else {
+            setSyncState('error');
+            setSyncErr(e.message || 'Could not sync archive deletion.');
+          }
+        }
       },
     });
   }, [bump, syncSlot]);
@@ -545,11 +584,32 @@ export default function App() {
           setDialog(null);
           const archDb = await ensureArchiveLoaded({ createIfMissing: true });
           if (!archDb || !currentDbRef.current) return;
-          const moved = moveOlderThan(currentDbRef.current, archDb, cutoffTs);
-          bump();
-          await Promise.all([syncSlot('current'), syncSlot('archive')]);
-          await refreshStorageInfo();
-          if (onDone) onDone(moved);
+          try {
+            // Safer two-phase move across two SQLite files:
+            // 1) copy into archive and sync archive, 2) delete from active and sync active.
+            // If step 2 fails, duplicates may remain (harmless) rather than data loss.
+            const copied = copyOlderThan(currentDbRef.current, archDb, cutoffTs);
+            if (copied === 0) {
+              if (onDone) onDone(0);
+              return;
+            }
+            bump();
+            await syncSlot('archive');
+
+            deleteOlderThan(currentDbRef.current, cutoffTs);
+            bump();
+            await syncSlot('current');
+            await refreshStorageInfo();
+            if (onDone) onDone(copied);
+          } catch (e) {
+            if (e instanceof NeedAuth) {
+              setSyncState('need-auth');
+              setSyncErr('Session expired. Sign in with Google to continue archiving.');
+            } else {
+              setSyncState('error');
+              setSyncErr(e.message || 'Could not archive applications. No data was deleted.');
+            }
+          }
         },
       });
     },
@@ -774,7 +834,10 @@ export default function App() {
             onNavigateSettings={() => navigate('settings')}
             atsEnabled={atsEnabled}
             byokConfig={byokConfig}
-            onSaveSessionByokConfig={setByokConfig}
+            onSaveSessionByokConfig={(cfg) => {
+              saveByokConfig(cfg);
+              setByokConfig(cfg);
+            }}
           />
         )}
 

@@ -1006,7 +1006,7 @@ export function Applied({
                           </td>
                           <td>
                             {app.url ? (
-                              <a href={app.url} target="_blank" rel="noreferrer" className="job-link">
+                              <a href={app.url} target="_blank" rel="noopener noreferrer" className="job-link">
                                 {app.title}
                               </a>
                             ) : (
@@ -1017,7 +1017,7 @@ export function Applied({
                                 resumeUrl ? (
                                   <>
                                     Resume:{' '}
-                                    <a href={resumeUrl} target="_blank" rel="noreferrer">
+                                    <a href={resumeUrl} target="_blank" rel="noopener noreferrer">
                                       {resumeTitle}
                                     </a>
                                   </>
@@ -1200,7 +1200,7 @@ export function Applied({
                                 <div className="detail-panel">
                                   <div className="detail-meta">
                                     {app.url && (
-                                      <a href={app.url} target="_blank" rel="noreferrer">
+                                      <a href={app.url} target="_blank" rel="noopener noreferrer">
                                         {app.url.replace(/^https?:\/\//i, '').slice(0, 72)} ↗
                                       </a>
                                     )}
@@ -1317,7 +1317,12 @@ export function Applied({
         targetLabel={keyModalState?.targetLabel || ''}
         onCancel={() => setKeyModalState(null)}
         onSaveAndRun={async savedConfig => {
-          onSaveSessionByokConfig?.(savedConfig);
+          if (typeof onSaveSessionByokConfig === 'function') {
+            onSaveSessionByokConfig(savedConfig);
+          } else {
+            // Fallback: keep key session-only if parent wiring is unavailable.
+            try { window.sessionStorage.setItem('job_tracker_byok_api_key', savedConfig?.apiKey || ''); } catch {}
+          }
           const pending = keyModalState?.onComplete;
           if (pending) {
             await pending(savedConfig);

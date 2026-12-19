@@ -502,7 +502,7 @@ export function Resumes({
             </p>
           </div>
           {folderUrl && (
-            <a href={folderUrl} target="_blank" rel="noreferrer" className="mini">
+            <a href={folderUrl} target="_blank" rel="noopener noreferrer" className="mini">
               Open Drive folder ↗
             </a>
           )}
@@ -643,7 +643,7 @@ export function Resumes({
                       <tr>
                         <td>
                           {fileUrl ? (
-                            <a href={fileUrl} target="_blank" rel="noreferrer" className="job-link">
+                            <a href={fileUrl} target="_blank" rel="noopener noreferrer" className="job-link">
                               {resume.filename}
                             </a>
                           ) : (
@@ -690,7 +690,7 @@ export function Resumes({
                         <td className="num">
                           <div className="row-actions end">
                             {fileUrl && (
-                              <a href={fileUrl} target="_blank" rel="noreferrer" className="mini">
+                              <a href={fileUrl} target="_blank" rel="noopener noreferrer" className="mini">
                                 View
                               </a>
                             )}

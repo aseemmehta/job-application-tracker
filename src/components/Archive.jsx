@@ -134,7 +134,7 @@ export function Archive({ db, revision, loading, error, onRetry, onRestore, onDe
                           </td>
                           <td>
                             {app.url ? (
-                              <a href={app.url} target="_blank" rel="noreferrer" className="job-link">
+                              <a href={app.url} target="_blank" rel="noopener noreferrer" className="job-link">
                                 {app.title}
                               </a>
                             ) : (
@@ -165,7 +165,7 @@ export function Archive({ db, revision, loading, error, onRetry, onRestore, onDe
                               <div className="detail-panel">
                                 <div className="detail-meta">
                                   {app.url && (
-                                    <a href={app.url} target="_blank" rel="noreferrer">
+                                    <a href={app.url} target="_blank" rel="noopener noreferrer">
                                       Open job posting &nearr;
                                     </a>
                                   )}

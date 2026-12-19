@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
 const ONBOARDING_PREFIX = 'job_tracker_onboarded_v1:';
-const THEME_KEY = 'job_tracker_theme';
 const ATS_KEY = 'job_tracker_ats_enabled';
 
 export function hasCompletedOnboarding(userKey) {
@@ -46,9 +45,6 @@ export default function OnboardingModal({
 
   const handleThemeSelect = (nextTheme) => {
     setDraftTheme(nextTheme);
-    try {
-      localStorage.setItem(THEME_KEY, nextTheme);
-    } catch {}
     onChangeTheme?.(nextTheme);
   };
 

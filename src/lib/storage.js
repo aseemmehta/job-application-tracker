@@ -724,27 +724,44 @@ export const Drive = {
     };
   },
 
-  /** List non-trashed resume files inside the app-owned resumes folder. */
-  async listDriveResumes() {
+  /** List non-trashed resume files inside the app-owned resumes folder (paginated). */
+  async listDriveResumes({ pageSize = 100, maxItems = Infinity } = {}) {
     const folder = await this.findResumesFolder();
     if (!folder) return [];
 
     const q = encodeURIComponent(`'${escapeDriveQuery(folder.id)}' in parents and trashed=false`);
-    const res = await this.api(
-      `${API}?q=${q}&pageSize=100&fields=files(id,name,mimeType,size,modifiedTime,parents,webViewLink)&orderBy=modifiedTime desc`
-    );
-    const data = await res.json();
     const folderName = folder.name || RESUME_FOLDER_NAME;
-    return (data.files || []).map(f => ({
-      driveFileId: f.id,
-      driveFolderId: folder.id,
-      drivePath: buildResumeDrivePath(f.name, folderName),
-      filename: f.name,
-      mimeType: f.mimeType || '',
-      sizeBytes: f.size != null ? Number(f.size) : 0,
-      modifiedTime: f.modifiedTime || '',
-      webViewLink: f.webViewLink || getDriveFileUrl(f.id),
-    }));
+    const out = [];
+    let pageToken = '';
+
+    do {
+      const params = new URLSearchParams({
+        q: `'${folder.id}' in parents and trashed=false`,
+        pageSize: String(Math.min(100, Math.max(1, pageSize))),
+        fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,webViewLink)',
+        orderBy: 'modifiedTime desc',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const res = await this.api(`${API}?${params.toString()}`);
+      const data = await res.json();
+      for (const f of data.files || []) {
+        out.push({
+          driveFileId: f.id,
+          driveFolderId: folder.id,
+          drivePath: buildResumeDrivePath(f.name, folderName),
+          filename: f.name,
+          mimeType: f.mimeType || '',
+          sizeBytes: f.size != null ? Number(f.size) : 0,
+          modifiedTime: f.modifiedTime || '',
+          webViewLink: f.webViewLink || getDriveFileUrl(f.id),
+        });
+        if (out.length >= maxItems) return out;
+      }
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+
+    return out;
   },
 
   /** Fetch user's total Google storage quota + SQLite and Resume file sizes for Settings. */

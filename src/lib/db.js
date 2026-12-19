@@ -473,8 +473,8 @@ export function countBeforeDate(db, cutoffTs) {
   return row ? Number(row.cnt) : 0;
 }
 
-/** Move rows older than cutoffTs from sourceDb into targetDb and compact sourceDb. */
-export function moveOlderThan(sourceDb, targetDb, cutoffTs) {
+/** Copy rows older than cutoffTs from sourceDb into targetDb (idempotent upsert). */
+export function copyOlderThan(sourceDb, targetDb, cutoffTs) {
   const rows = queryAll(sourceDb, 'SELECT * FROM applications WHERE applied_at < ?', [cutoffTs]).map(mapRow);
   if (rows.length === 0) return 0;
 
@@ -488,17 +488,30 @@ export function moveOlderThan(sourceDb, targetDb, cutoffTs) {
     targetDb.run('ROLLBACK');
     throw err;
   }
+  return rows.length;
+}
 
+/** Move rows older than cutoffTs from sourceDb into targetDb and compact sourceDb. */
+export function moveOlderThan(sourceDb, targetDb, cutoffTs) {
+  const copied = copyOlderThan(sourceDb, targetDb, cutoffTs);
+  if (copied === 0) return 0;
   execSql(sourceDb, 'DELETE FROM applications WHERE applied_at < ?', [cutoffTs]);
   sourceDb.run('VACUUM');
-  return rows.length;
+  return copied;
+}
+
+/** Copy a single application by id into targetDb (idempotent upsert). */
+export function copyOneById(sourceDb, targetDb, id) {
+  const row = getApplicationById(sourceDb, id);
+  if (!row) return null;
+  insertApplication(targetDb, { ...row, updatedAt: now() });
+  return row;
 }
 
 /** Move a single application by id from sourceDb into targetDb (e.g. Restore from Archive). */
 export function moveOneById(sourceDb, targetDb, id) {
-  const row = getApplicationById(sourceDb, id);
+  const row = copyOneById(sourceDb, targetDb, id);
   if (!row) return null;
-  insertApplication(targetDb, { ...row, updatedAt: now() });
   deleteApplication(sourceDb, id);
   return row;
 }
@@ -596,7 +609,9 @@ export function insertResume(db, payload, { bypassCapCheck = false } = {}) {
   }
 
   const ts = now();
-  const extractedText = atsActive ? cleanResumeText(payload.extractedText ?? payload.extracted_text ?? '') : '';
+  // Keep extracted text cached even when not ATS-active so non-active resumes can be scored on demand
+  // without repeated Drive downloads/parsing. MAX_RESUME_TEXT caps size.
+  const extractedText = cleanResumeText(payload.extractedText ?? payload.extracted_text ?? '');
 
   const record = {
     id,
@@ -675,9 +690,9 @@ export function updateResume(db, id, patch, { syncApplicationSnapshots = true } 
   if (!nextFilename) throw new Error('Resume filename cannot be empty.');
 
   const nextDrivePath = patch.drivePath !== undefined ? String(patch.drivePath || '').trim().slice(0, 500) : existing.drivePath;
-  const nextText = nextAtsActive
-    ? (patch.extractedText !== undefined ? cleanResumeText(patch.extractedText) : existing.extractedText)
-    : '';
+  // Preserve cached extracted text across ATS toggles; only replace when explicitly provided.
+  const nextText =
+    patch.extractedText !== undefined ? cleanResumeText(patch.extractedText) : existing.extractedText;
 
   const updated = {
     ...existing,
@@ -734,7 +749,7 @@ export function updateResume(db, id, patch, { syncApplicationSnapshots = true } 
   };
 }
 
-/** Toggle a resume's ATS scoring slot (max 5). Clears extracted_text when turned off. */
+/** Toggle a resume's ATS scoring slot (max 5). Keeps cached extracted_text for reuse. */
 export function setResumeAtsActive(db, id, active, extractedText = undefined) {
   const patch = { atsActive: Boolean(active) };
   if (active && extractedText !== undefined) {

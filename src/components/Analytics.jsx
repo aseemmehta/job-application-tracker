@@ -138,7 +138,7 @@ export function Analytics({ db, revision }) {
                       </td>
                       <td>
                         {app.url ? (
-                          <a href={app.url} target="_blank" rel="noreferrer" className="job-link">
+                          <a href={app.url} target="_blank" rel="noopener noreferrer" className="job-link">
                             {app.title}
                           </a>
                         ) : (

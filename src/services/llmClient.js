@@ -42,6 +42,14 @@ export const BYOK_PROVIDERS = [
   },
 ];
 
+// Keep this in sync with vite.config.js CSP connect-src allowlist for preset providers.
+export const BYOK_PRESET_CONNECT_ORIGINS = [
+  'https://api.deepseek.com',
+  'https://api.openai.com',
+  'https://api.anthropic.com',
+  'https://generativelanguage.googleapis.com',
+];
+
 export class LlmError extends Error {
   constructor(code, userMessage, { retryable = false, provider = '', status = 0 } = {}) {
     super(userMessage);
@@ -68,7 +76,7 @@ export function classifyLlmFailure(provider, status, rawText = '', isNetworkErro
   if (isNetworkError) {
     return new LlmError(
       'CORS_OR_NETWORK',
-      `Could not reach ${name} from the browser (possible CORS block, offline state, or privacy blocker).`,
+      `Could not reach ${name} from the browser (possible CORS block, offline state, privacy blocker, or app security policy).`,
       { retryable: true, provider, status }
     );
   }
