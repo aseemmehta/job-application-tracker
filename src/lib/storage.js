@@ -236,6 +236,8 @@ export const Drive = {
       this.exp = 0;
       SS.set('at-tok', null);
       SS.set('at-exp', null);
+      // Do not leave cached personal data behind on a shared device when the session dies.
+      SilentCache.clearAll().catch(() => {});
       throw new NeedAuth('Session expired. Sign in with Google to sync.');
     }
     if (!res.ok) {
@@ -729,14 +731,14 @@ export const Drive = {
     const folder = await this.findResumesFolder();
     if (!folder) return [];
 
-    const q = encodeURIComponent(`'${escapeDriveQuery(folder.id)}' in parents and trashed=false`);
+    const q = `'${escapeDriveQuery(folder.id)}' in parents and trashed=false`;
     const folderName = folder.name || RESUME_FOLDER_NAME;
     const out = [];
     let pageToken = '';
 
     do {
       const params = new URLSearchParams({
-        q: `'${folder.id}' in parents and trashed=false`,
+        q,
         pageSize: String(Math.min(100, Math.max(1, pageSize))),
         fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,webViewLink)',
         orderBy: 'modifiedTime desc',

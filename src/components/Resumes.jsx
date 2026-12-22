@@ -18,8 +18,9 @@ import {
   inferResumeMimeType,
   sanitizeResumeFilename,
 } from '../lib/storage.js';
-import { LlmError, scoreResumeWithByok } from '../services/llmClient.js';
+import { LlmError, previewResumeRedaction, scoreResumeWithByok } from '../services/llmClient.js';
 import { AtsScoreCard } from './AtsScoreCard.jsx';
+import { readByokConfirmRedact, readByokRedactEnabled } from './Settings.jsx';
 
 function formatTypeBadge(mimeType, filename) {
   const lower = String(filename || '').toLowerCase();
@@ -122,6 +123,7 @@ export function Resumes({
   const [byokRunning, setByokRunning] = useState(false);
   const [atsError, setAtsError] = useState('');
   const [byokError, setByokError] = useState(null);
+  const [redactionConfirmState, setRedactionConfirmState] = useState(null);
 
   const resumes = useMemo(() => listResumes(db, { includeText: false }), [db, revision]);
 
@@ -382,7 +384,7 @@ export function Resumes({
         jobTitle: atsRoleTitle.trim(),
         jobDescription: cleanJd,
       });
-      scored.push({ resume: rec, evaluation });
+      scored.push({ resume: rec, evaluation, text });
     }
     scored.sort((a, b) => b.evaluation.score - a.evaluation.score);
     setAtsResults(scored);
@@ -411,10 +413,15 @@ export function Resumes({
     }
   }
 
-  async function handleScoreWithByok() {
+  async function handleScoreWithByok(overrideConfig = null, skipConfirm = false) {
     if (!atsEnabled) return;
     setByokError(null);
     setAtsError('');
+
+    const activeConfig = overrideConfig || byokConfig;
+    const hasKey = Boolean(activeConfig?.apiKey && activeConfig.apiKey.trim());
+    const redact = readByokRedactEnabled();
+    const shouldConfirm = readByokConfirmRedact();
 
     const cleanJd = atsJdText.trim();
     if (!cleanJd) {
@@ -426,7 +433,7 @@ export function Resumes({
       return;
     }
 
-    if (!hasByokKey) {
+    if (!hasKey) {
       setByokError({
         code: 'MISSING_KEY',
         message: 'Add a BYOK API key in Settings to use LLM scoring. Local keyword scoring remains available.',
@@ -446,13 +453,31 @@ export function Resumes({
       const localScored = await scoreActiveResumesLocally(cleanJd);
       if (localScored.length === 0) return;
 
+      // Honour the same privacy controls as the Applied tab: honour the redaction
+      // setting and require the pre-send acknowledgement when enabled in Settings.
+      const redactionPreview = previewResumeRedaction(
+        localScored.map(item => item.text || '').filter(Boolean).join('\n\n'),
+        redact
+      );
+      const targetLabel = `Resumes: ${localScored.length} active resume${localScored.length === 1 ? '' : 's'}`;
+
+      if (!skipConfirm && redact && shouldConfirm) {
+        setRedactionConfirmState({
+          targetLabel,
+          redactionSummary: redactionPreview.summary,
+          onConfirm: () => handleScoreWithByok(activeConfig, true),
+        });
+        return;
+      }
+
       const llmScored = [];
-      for (const { resume, evaluation } of localScored.slice(0, MAX_ATS_RESUMES)) {
-        const text = resume.extractedText || (await ensureExtractedTextForResume(resume));
+      for (const { resume, evaluation, text } of localScored.slice(0, MAX_ATS_RESUMES)) {
         const res = await scoreResumeWithByok({
-          config: byokConfig,
+          config: activeConfig,
           resumeText: text,
           jobDescription: cleanJd,
+          jobTitle: atsRoleTitle.trim(),
+          redact,
           signal: controller.signal,
         });
         const parsed = parseByokScorePayload(res?.rawText);
@@ -460,7 +485,7 @@ export function Resumes({
           resumeId: resume.id,
           resumeName: resume.filename,
           resumeLabel: resume.label,
-          provider: res?.provider || byokConfig.provider,
+          provider: res?.provider || activeConfig.provider,
           score: parsed ? parsed.score : evaluation.score,
           summary: parsed?.summary || 'Scored via BYOK LLM.',
           missingKeywords: parsed?.missingKeywords?.length ? parsed.missingKeywords : evaluation.missingKeywords,
@@ -898,6 +923,34 @@ export function Resumes({
             </div>
           )}
         </section>
+      )}
+
+      {redactionConfirmState && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="resume-redact-ack-title">
+          <div className="modal-card">
+            <h2 id="resume-redact-ack-title">Pre-Send Privacy Check</h2>
+            <p className="muted" style={{ marginTop: 8 }}>
+              Target: <strong>{redactionConfirmState.targetLabel}</strong>
+            </p>
+            <p style={{ marginTop: 10 }}>{redactionConfirmState.redactionSummary}</p>
+            <div className="modal-actions">
+              <button type="button" onClick={() => setRedactionConfirmState(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={async () => {
+                  const run = redactionConfirmState.onConfirm;
+                  setRedactionConfirmState(null);
+                  await run();
+                }}
+              >
+                Acknowledge &amp; Run LLM Check
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

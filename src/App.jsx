@@ -19,6 +19,7 @@ import {
   countAll,
   countApplicationsUsingResume,
   countResumes,
+  copyOlderThan,
   deleteApplication,
   deleteOlderThan,
   deleteResume,
@@ -44,6 +45,18 @@ const TABS = [
 
 const SLOW_RESTORE_MS = 3500;
 const RESTORE_TIMEOUT_MS = 8000;
+
+/* All apps on aseemmehta.github.io share the "theme" key. This app also keeps its
+   own preference (including "system") so the Settings option still works. */
+const THEME_KEY = 'theme';
+const THEME_PREF_KEY = 'at-theme';
+
+function initialTheme() {
+  const shared = LS.get(THEME_KEY);
+  if (shared === 'light' || shared === 'dark') return shared;
+  const pref = LS.get(THEME_PREF_KEY);
+  return pref === 'light' || pref === 'dark' || pref === 'system' ? pref : 'system';
+}
 
 function parseHashTab() {
   const cleaned = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0].toLowerCase();
@@ -72,7 +85,8 @@ export default function App() {
   const [archiveErr, setArchiveErr] = useState('');
 
   const [tab, setTab] = useState(parseHashTab);
-  const [theme, setTheme] = useState(() => LS.get('at-theme') || 'system');
+  const [theme, setTheme] = useState(initialTheme);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const [syncState, setSyncState] = useState('idle'); // 'idle' | 'syncing' | 'saved' | 'need-auth' | 'error'
   const [syncErr, setSyncErr] = useState('');
@@ -98,12 +112,24 @@ export default function App() {
       document.documentElement.setAttribute('data-theme', resolveTheme(theme));
     };
     apply();
-    LS.set('at-theme', theme);
+    LS.set(THEME_PREF_KEY, theme);
+    // Publish the resolved choice for the other sites; "system" clears the shared key.
+    LS.set(THEME_KEY, theme === 'system' ? null : theme);
     if (theme !== 'system' || !window.matchMedia) return undefined;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
   }, [theme]);
+
+  // Follow theme changes made in another tab or another site on this origin.
+  useEffect(() => {
+    const onStorage = e => {
+      if (e.key !== THEME_KEY) return;
+      setTheme(e.newValue === 'light' || e.newValue === 'dark' ? e.newValue : 'system');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     const onHash = () => setTab(parseHashTab());
@@ -746,66 +772,80 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M20 6L9 17l-5-5" />
-            </svg>
-          </span>
-          <h1>Application Tracker</h1>
-        </div>
-
-        <nav className="seg-nav" style={{ '--n': TABS.length, '--i': tabIndex }} aria-label="Main sections">
-          <span className="seg-thumb" aria-hidden="true" />
-          {TABS.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className={`seg-tab ${tab === item.id ? 'on' : ''}`}
-              aria-current={tab === item.id ? 'page' : undefined}
-              onClick={() => navigate(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        <div className="top-actions">
-          <span className={`sync-pill ${syncState === 'error' || syncState === 'need-auth' ? 'warn' : ''}`}>
-            <span className={`dot ${syncState === 'saved' ? 'ok' : syncState === 'syncing' ? 'live' : ''}`} />
-            {syncState === 'syncing'
-              ? 'Syncing...'
-              : syncState === 'need-auth'
-              ? 'Session expired'
-              : syncState === 'error'
-              ? 'Sync issue'
-              : 'Connected'}
-            {syncState === 'need-auth' && (
-              <button type="button" className="mini-pill-btn" onClick={handleSignIn}>
-                Sign in
-              </button>
-            )}
-          </span>
-
+      <header className={`topbar${menuOpen ? ' menu-open' : ''}`}>
+        <div className="brand-row">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+            </span>
+            <h1>Application Tracker</h1>
+          </div>
           <button
             type="button"
-            className="icon-btn"
-            aria-label={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
-            title={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
-            onClick={() => setTheme(effectiveTheme === 'dark' ? 'light' : 'dark')}
+            className="menu-btn"
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={menuOpen}
+            aria-controls="topbar-menu"
+            onClick={() => setMenuOpen(v => !v)}
           >
-            {effectiveTheme === 'dark' ? (
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-            )}
+            <span aria-hidden="true">{menuOpen ? '✕' : '☰'}</span>
           </button>
+        </div>
+
+        <div className="topbar-menu" id="topbar-menu">
+          <nav className="seg-nav" style={{ '--n': TABS.length, '--i': tabIndex }} aria-label="Main sections">
+            <span className="seg-thumb" aria-hidden="true" />
+            {TABS.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className={`seg-tab ${tab === item.id ? 'on' : ''}`}
+                aria-current={tab === item.id ? 'page' : undefined}
+                onClick={() => navigate(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="top-actions">
+            <span className={`sync-pill ${syncState === 'error' || syncState === 'need-auth' ? 'warn' : ''}`}>
+              <span className={`dot ${syncState === 'saved' ? 'ok' : syncState === 'syncing' ? 'live' : ''}`} />
+              {syncState === 'syncing'
+                ? 'Syncing...'
+                : syncState === 'need-auth'
+                ? 'Session expired'
+                : syncState === 'error'
+                ? 'Sync issue'
+                : 'Connected'}
+              {syncState === 'need-auth' && (
+                <button type="button" className="mini-pill-btn" onClick={handleSignIn}>
+                  Sign in
+                </button>
+              )}
+            </span>
+
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
+              title={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
+              onClick={() => { setTheme(effectiveTheme === 'dark' ? 'light' : 'dark'); setMenuOpen(false); }}
+            >
+              {effectiveTheme === 'dark' ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 

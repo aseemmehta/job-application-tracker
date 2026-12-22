@@ -27,8 +27,8 @@ const ALLOW_CUSTOM_BYOK_HTTPS = true;
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client https://www.googletagmanager.com/gtag/js",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
   "worker-src 'self' blob:",
   "img-src 'self' data: blob: https://*.google-analytics.com https://*.googletagmanager.com",
   "object-src 'none'",
