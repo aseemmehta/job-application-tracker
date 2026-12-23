@@ -62,9 +62,9 @@ export function Analytics({ db, revision }) {
           <strong className="kpi-value">{data.totalAll}</strong>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Companies ({activePeriod.label} / All)</span>
+          <span className="kpi-label">Companies ({activePeriod.label})</span>
           <strong className="kpi-value">
-            {data.periodCompanies} <span className="kpi-sub">/ {data.totalCompanies}</span>
+            {data.periodCompanies}
           </strong>
         </div>
         <div className="kpi-card">
@@ -138,7 +138,7 @@ export function Analytics({ db, revision }) {
                       </td>
                       <td>
                         {app.url ? (
-                          <a href={app.url} target="_blank" rel="noreferrer" className="job-link">
+                          <a href={app.url} target="_blank" rel="noopener noreferrer" className="job-link">
                             {app.title}
                           </a>
                         ) : (

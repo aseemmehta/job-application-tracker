@@ -189,3 +189,126 @@
   color: var(--accent);
   text-decoration: underline;
 }
+
+/* Split landing: tool information on the left, sign-in on the right,
+   supporting information along the bottom. */
+.login-shell {
+  width: 100%;
+  max-width: 1100px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.login-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+  gap: 48px;
+  align-items: center;
+}
+
+.login-info {
+  padding: 12px 4px;
+}
+
+.login-title {
+  margin: 0 0 14px;
+  font-size: clamp(30px, 4vw, 42px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+
+.login-lead {
+  margin: 0 0 22px;
+  max-width: 560px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1.6;
+}
+
+.login-signin {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.login-card {
+  max-width: 420px;
+}
+
+.login-signin-title {
+  margin: 0 0 6px;
+  font-size: 21px;
+  font-weight: 700;
+}
+
+.login-signin-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.login-note {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.login-bottom {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  padding-top: 20px;
+  border-top: 1px solid var(--divider);
+}
+
+.login-bottom-card {
+  padding: 16px 18px;
+  border: 1px solid var(--divider);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.login-bottom-card strong {
+  color: var(--accent);
+  font-size: 14px;
+}
+
+.login-bottom-card p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.login-footer {
+  grid-column: 1 / -1;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+@media (max-width: 860px) {
+  .login-main {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+
+  .login-info {
+    padding: 4px;
+  }
+
+  .login-signin {
+    justify-content: flex-start;
+  }
+
+  .login-card {
+    max-width: 440px;
+  }
+
+  .login-bottom {
+    grid-template-columns: 1fr;
+  }
+}

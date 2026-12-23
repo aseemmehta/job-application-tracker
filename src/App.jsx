@@ -6,24 +6,38 @@ import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import { ConsentBanner } from './components/Consent.jsx';
 import Login from './components/Login';
 import './components/Login.css';
-import { Settings } from './components/Settings.jsx';
+import OnboardingModal, {
+  hasCompletedOnboarding,
+  markOnboardingComplete,
+} from './components/OnboardingModal.jsx';
+import { Resumes } from './components/Resumes.jsx';
+import { Settings, readAtsEnabled, readByokConfig, saveByokConfig } from './components/Settings.jsx';
 import { initAnalytics, trackPageView, trackSaveApplication } from './lib/analytics.js';
 import {
   closeDatabase,
   companyExists,
   countAll,
+  countApplicationsUsingResume,
+  countResumes,
+  copyOlderThan,
   deleteApplication,
   deleteOlderThan,
+  deleteResume,
   insertApplication,
+  insertResume,
   listCompanies,
+  listResumes,
   moveOlderThan,
   moveOneById,
+  setResumeAtsActive,
   updateApplication,
+  updateResume,
 } from './lib/db.js';
 import { Drive, LS, NeedAuth } from './lib/storage.js';
 
 const TABS = [
   { id: 'applied', label: 'Applied' },
+  { id: 'resumes', label: 'Resumes' },
   { id: 'analytics', label: 'Analytics' },
   { id: 'archive', label: 'Archive' },
   { id: 'settings', label: 'Settings' },
@@ -31,6 +45,18 @@ const TABS = [
 
 const SLOW_RESTORE_MS = 3500;
 const RESTORE_TIMEOUT_MS = 8000;
+
+/* All apps on aseemmehta.github.io share the "theme" key. This app also keeps its
+   own preference (including "system") so the Settings option still works. */
+const THEME_KEY = 'theme';
+const THEME_PREF_KEY = 'at-theme';
+
+function initialTheme() {
+  const shared = LS.get(THEME_KEY);
+  if (shared === 'light' || shared === 'dark') return shared;
+  const pref = LS.get(THEME_PREF_KEY);
+  return pref === 'light' || pref === 'dark' || pref === 'system' ? pref : 'system';
+}
 
 function parseHashTab() {
   const cleaned = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0].toLowerCase();
@@ -59,15 +85,23 @@ export default function App() {
   const [archiveErr, setArchiveErr] = useState('');
 
   const [tab, setTab] = useState(parseHashTab);
-  const [theme, setTheme] = useState(() => LS.get('at-theme') || 'system');
+  const [theme, setTheme] = useState(initialTheme);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const [syncState, setSyncState] = useState('idle'); // 'idle' | 'syncing' | 'saved' | 'need-auth' | 'error'
   const [syncErr, setSyncErr] = useState('');
+  const pendingSyncCountRef = useRef(0);
 
   const [storageInfo, setStorageInfo] = useState(null);
   const [storageLoading, setStorageLoading] = useState(false);
 
   const [dialog, setDialog] = useState(null);
+
+  const [atsEnabled, setAtsEnabled] = useState(() => readAtsEnabled());
+  const [byokConfig, setByokConfig] = useState(() => readByokConfig());
+  const [driveHydrated, setDriveHydrated] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
 
   useEffect(() => {
     initAnalytics();
@@ -78,12 +112,24 @@ export default function App() {
       document.documentElement.setAttribute('data-theme', resolveTheme(theme));
     };
     apply();
-    LS.set('at-theme', theme);
+    LS.set(THEME_PREF_KEY, theme);
+    // Publish the resolved choice for the other sites; "system" clears the shared key.
+    LS.set(THEME_KEY, theme === 'system' ? null : theme);
     if (theme !== 'system' || !window.matchMedia) return undefined;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
   }, [theme]);
+
+  // Follow theme changes made in another tab or another site on this origin.
+  useEffect(() => {
+    const onStorage = e => {
+      if (e.key !== THEME_KEY) return;
+      setTheme(e.newValue === 'light' || e.newValue === 'dark' ? e.newValue : 'system');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     const onHash = () => setTab(parseHashTab());
@@ -104,7 +150,8 @@ export default function App() {
     if (!Drive.hasActiveToken()) return;
     setStorageLoading(true);
     try {
-      const info = await Drive.getStorageInfo();
+      const resumesMeta = currentDbRef.current ? listResumes(currentDbRef.current, { includeText: false }) : null;
+      const info = await Drive.getStorageInfo(resumesMeta);
       setStorageInfo(info);
     } catch (e) {
       if (e instanceof NeedAuth) {
@@ -116,7 +163,6 @@ export default function App() {
     }
   }, []);
 
-  // Lazy-load archive SQLite database from Drive only when needed
   const ensureArchiveLoaded = useCallback(async ({ createIfMissing = false } = {}) => {
     if (archiveDbRef.current) return archiveDbRef.current;
     setArchiveLoading(true);
@@ -145,18 +191,22 @@ export default function App() {
     }
   }, [signedIn, tab, archiveLoading, ensureArchiveLoaded]);
 
-  // Persist a slot via silent write-through cache -> Google Drive
   const syncSlot = useCallback(
     slot => {
       const ref = slot === 'archive' ? archiveDbRef : currentDbRef;
       if (!ref.current) return Promise.resolve();
+      pendingSyncCountRef.current += 1;
       setSyncState('syncing');
       setSyncErr('');
       return Drive.saveSlot(slot, () => ref.current, bump)
         .then(() => {
-          setSyncState('saved');
+          pendingSyncCountRef.current = Math.max(0, pendingSyncCountRef.current - 1);
+          if (pendingSyncCountRef.current === 0) {
+            setSyncState('saved');
+          }
         })
         .catch(e => {
+          pendingSyncCountRef.current = Math.max(0, pendingSyncCountRef.current - 1);
           if (e instanceof NeedAuth) {
             setSyncState('need-auth');
             setSyncErr('Session expired. Sign in with Google to save changes to Drive.');
@@ -169,7 +219,6 @@ export default function App() {
     [bump]
   );
 
-  // Google Login -> automatically opens/creates application-tracker-current.sqlite on Drive
   const handleSignIn = useCallback(async () => {
     restoringRef.current = false;
     setRestoring(false);
@@ -182,13 +231,14 @@ export default function App() {
       if (!currentDbRef.current) {
         const { db } = await Drive.loadSlot('current', { createIfMissing: true });
         currentDbRef.current = db;
+        setDriveHydrated(true);
         bump();
       } else {
-        // Re-auth after token expiry: flush any pending writes cleanly
         await syncSlot('current');
         if (archiveDbRef.current) {
           await syncSlot('archive');
         }
+        setDriveHydrated(true);
       }
       setSignedIn(true);
       setSyncState('saved');
@@ -200,7 +250,6 @@ export default function App() {
     }
   }, [bump, syncSlot]);
 
-  // Re-pull remote changes on window focus
   const pullRemote = useCallback(async () => {
     if (!signedIn || !Drive.hasActiveToken() || !currentDbRef.current) return;
     try {
@@ -239,8 +288,6 @@ export default function App() {
     };
   }, [signedIn, pullRemote]);
 
-  // Restore session on mount: fast local cache first for short refreshes,
-  // with slow-connection notice and timeout fallback for long refreshes.
   useEffect(() => {
     if (!Drive.hasActiveToken()) {
       restoringRef.current = false;
@@ -250,6 +297,7 @@ export default function App() {
 
     let cancelled = false;
     let timedOut = false;
+    let allowLateCommit = false;
     restoringRef.current = true;
     setRestoring(true);
     setSlowRestore(false);
@@ -264,9 +312,14 @@ export default function App() {
     const timeoutTimer = setTimeout(() => {
       if (!cancelled && restoringRef.current) {
         timedOut = true;
+        // Keep restore running in background, but only commit its result if the
+        // user is still on the pre-sign-in screen (no local DB/session yet).
+        allowLateCommit = !currentDbRef.current && !signedIn;
         restoringRef.current = false;
         setRestoring(false);
-        setSyncState('syncing');
+        if (!allowLateCommit) {
+          setSyncState('syncing');
+        }
       }
     }, RESTORE_TIMEOUT_MS);
 
@@ -274,7 +327,11 @@ export default function App() {
       let hydratedFromCache = false;
       try {
         const cachedDb = await Drive.loadSlotFromCache('current');
-        if (!cancelled && cachedDb && !currentDbRef.current) {
+        if (cancelled) {
+          closeDatabase(cachedDb);
+          return;
+        }
+        if (cachedDb && !currentDbRef.current) {
           currentDbRef.current = cachedDb;
           hydratedFromCache = true;
           restoringRef.current = false;
@@ -290,16 +347,30 @@ export default function App() {
           return;
         }
 
+        // If the user manually signed in after a timeout, don't clobber that session.
+        if (timedOut && !allowLateCommit) {
+          closeDatabase(db);
+          return;
+        }
+
         if (hydratedFromCache && currentDbRef.current && currentDbRef.current !== db) {
           closeDatabase(currentDbRef.current);
         }
+        if (!hydratedFromCache && currentDbRef.current && currentDbRef.current !== db) {
+          // A manual sign-in won the race after timeout; keep its DB.
+          closeDatabase(db);
+          return;
+        }
+
         currentDbRef.current = db;
+        setDriveHydrated(true);
         setSignedIn(true);
         setSyncState('saved');
         setSyncErr('');
         bump();
       } catch (e) {
         if (cancelled) return;
+        if (timedOut && !allowLateCommit) return;
         if (e instanceof NeedAuth && !hydratedFromCache) {
           setSignedIn(false);
           setSyncState('idle');
@@ -325,7 +396,7 @@ export default function App() {
       clearTimeout(slowTimer);
       clearTimeout(timeoutTimer);
     };
-  }, [bump]);
+  }, [bump, signedIn]);
 
   const handleSyncNow = useCallback(async () => {
     if (!Drive.hasActiveToken()) {
@@ -350,6 +421,7 @@ export default function App() {
     archiveDbRef.current = null;
     await Drive.signOut();
     setSignedIn(false);
+    setDriveHydrated(false);
     setStorageInfo(null);
     setSyncState('idle');
     setSyncErr('');
@@ -357,7 +429,6 @@ export default function App() {
     bump();
   }, [bump]);
 
-  // Applied CRUD
   const handleAdd = useCallback(
     payload => {
       const db = currentDbRef.current;
@@ -412,7 +483,86 @@ export default function App() {
     });
   }, [bump, syncSlot]);
 
-  // Archive actions
+  const handleAddResumeRecord = useCallback(
+    payload => {
+      const db = currentDbRef.current;
+      if (!db) return null;
+      const saved = insertResume(db, payload);
+      bump();
+      syncSlot('current');
+      refreshStorageInfo();
+      return saved;
+    },
+    [bump, syncSlot, refreshStorageInfo]
+  );
+
+  const handleUpdateResumeRecord = useCallback(
+    (id, patch) => {
+      const db = currentDbRef.current;
+      if (!db) return null;
+      const updated = updateResume(db, id, patch);
+      if (!updated) return null;
+      bump();
+      syncSlot('current');
+      refreshStorageInfo();
+      return updated;
+    },
+    [bump, syncSlot, refreshStorageInfo]
+  );
+
+  const handleToggleResumeAts = useCallback(
+    (id, active, extractedText = undefined) => {
+      if (!atsEnabled) return null;
+      const db = currentDbRef.current;
+      if (!db) return null;
+      const updated = setResumeAtsActive(db, id, active, extractedText);
+      if (!updated) return null;
+      bump();
+      syncSlot('current');
+      return updated;
+    },
+    [atsEnabled, bump, syncSlot]
+  );
+
+  const handleRequestDeleteResume = useCallback(
+    resume => {
+      const db = currentDbRef.current;
+      if (!db || !resume) return;
+      const linkedCount = countApplicationsUsingResume(db, resume.id);
+      const pathText = resume.drivePath ? ` (${resume.drivePath})` : '';
+      const linkedNote =
+        linkedCount > 0
+          ? ` ${linkedCount} active application${linkedCount === 1 ? '' : 's'} will keep the recorded filename and Drive path snapshot.`
+          : '';
+
+      setDialog({
+        title: 'Delete resume?',
+        message: `Move "${resume.filename}"${pathText} to Google Drive Trash and remove it from your tracker?${linkedNote}`,
+        confirmLabel: 'Delete',
+        danger: true,
+        onConfirm: async () => {
+          setDialog(null);
+          try {
+            if (resume.driveFileId && Drive.hasActiveToken()) {
+              await Drive.deleteResumeFile(resume.driveFileId, { permanent: false });
+            }
+          } catch (e) {
+            if (e instanceof NeedAuth) {
+              setSyncState('need-auth');
+              setSyncErr('Session expired. Sign in with Google to update Google Drive.');
+              return;
+            }
+          }
+          deleteResume(currentDbRef.current, resume.id, { unlinkApplications: true });
+          bump();
+          await syncSlot('current');
+          await refreshStorageInfo();
+        },
+      });
+    },
+    [bump, syncSlot, refreshStorageInfo]
+  );
+
   const handleRestoreFromArchive = useCallback(
     app => {
       if (!archiveDbRef.current || !currentDbRef.current) return;
@@ -430,16 +580,25 @@ export default function App() {
       message: `Permanently delete ${app.company} — ${app.title} from Archive?`,
       confirmLabel: 'Delete',
       danger: true,
-      onConfirm: () => {
+      onConfirm: async () => {
+        setDialog(null);
         deleteApplication(archiveDbRef.current, app.id);
         bump();
-        syncSlot('archive');
-        setDialog(null);
+        try {
+          await syncSlot('archive');
+        } catch (e) {
+          if (e instanceof NeedAuth) {
+            setSyncState('need-auth');
+            setSyncErr('Session expired. Sign in with Google to sync archive deletion.');
+          } else {
+            setSyncState('error');
+            setSyncErr(e.message || 'Could not sync archive deletion.');
+          }
+        }
       },
     });
   }, [bump, syncSlot]);
 
-  // Settings: Archive by date & Cleanup by date
   const handleRequestArchiveByDate = useCallback(
     ({ cutoffDate, cutoffTs, count, onDone }) => {
       setDialog({
@@ -451,11 +610,32 @@ export default function App() {
           setDialog(null);
           const archDb = await ensureArchiveLoaded({ createIfMissing: true });
           if (!archDb || !currentDbRef.current) return;
-          const moved = moveOlderThan(currentDbRef.current, archDb, cutoffTs);
-          bump();
-          await Promise.all([syncSlot('current'), syncSlot('archive')]);
-          await refreshStorageInfo();
-          if (onDone) onDone(moved);
+          try {
+            // Safer two-phase move across two SQLite files:
+            // 1) copy into archive and sync archive, 2) delete from active and sync active.
+            // If step 2 fails, duplicates may remain (harmless) rather than data loss.
+            const copied = copyOlderThan(currentDbRef.current, archDb, cutoffTs);
+            if (copied === 0) {
+              if (onDone) onDone(0);
+              return;
+            }
+            bump();
+            await syncSlot('archive');
+
+            deleteOlderThan(currentDbRef.current, cutoffTs);
+            bump();
+            await syncSlot('current');
+            await refreshStorageInfo();
+            if (onDone) onDone(copied);
+          } catch (e) {
+            if (e instanceof NeedAuth) {
+              setSyncState('need-auth');
+              setSyncErr('Session expired. Sign in with Google to continue archiving.');
+            } else {
+              setSyncState('error');
+              setSyncErr(e.message || 'Could not archive applications. No data was deleted.');
+            }
+          }
         },
       });
     },
@@ -501,7 +681,33 @@ export default function App() {
     () => (archiveDbRef.current ? countAll(archiveDbRef.current) : null),
     [revision, signedIn]
   );
+  const totalResumes = useMemo(() => countResumes(currentDbRef.current), [revision, signedIn]);
   const activeCompanies = useMemo(() => listCompanies(currentDbRef.current), [revision, signedIn]);
+  const resumes = useMemo(
+    () => (currentDbRef.current ? listResumes(currentDbRef.current, { includeText: false }) : []),
+    [revision, signedIn]
+  );
+
+  const userKey = LS.get('at-user-sub') || LS.get('at-user-email') || 'default-user';
+
+  useEffect(() => {
+    if (!signedIn || restoring || !driveHydrated || !userKey) return;
+
+    if (hasCompletedOnboarding(userKey)) {
+      setOnboardingOpen(false);
+      return;
+    }
+
+    if (totalResumes > 0 || totalActive > 0) {
+      markOnboardingComplete(userKey);
+      setOnboardingOpen(false);
+      return;
+    }
+
+    if (!onboardingDismissed) {
+      setOnboardingOpen(true);
+    }
+  }, [signedIn, restoring, driveHydrated, userKey, totalResumes, totalActive, onboardingDismissed]);
 
   const effectiveTheme = resolveTheme(theme);
 
@@ -566,66 +772,80 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M20 6L9 17l-5-5" />
-            </svg>
-          </span>
-          <h1>Application Tracker</h1>
-        </div>
-
-        <nav className="seg-nav" style={{ '--n': TABS.length, '--i': tabIndex }} aria-label="Main sections">
-          <span className="seg-thumb" aria-hidden="true" />
-          {TABS.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className={`seg-tab ${tab === item.id ? 'on' : ''}`}
-              aria-current={tab === item.id ? 'page' : undefined}
-              onClick={() => navigate(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        <div className="top-actions">
-          <span className={`sync-pill ${syncState === 'error' || syncState === 'need-auth' ? 'warn' : ''}`}>
-            <span className={`dot ${syncState === 'saved' ? 'ok' : syncState === 'syncing' ? 'live' : ''}`} />
-            {syncState === 'syncing'
-              ? 'Syncing...'
-              : syncState === 'need-auth'
-              ? 'Session expired'
-              : syncState === 'error'
-              ? 'Sync issue'
-              : 'Connected'}
-            {syncState === 'need-auth' && (
-              <button type="button" className="mini-pill-btn" onClick={handleSignIn}>
-                Sign in
-              </button>
-            )}
-          </span>
-
+      <header className={`topbar${menuOpen ? ' menu-open' : ''}`}>
+        <div className="brand-row">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+            </span>
+            <h1>Application Tracker</h1>
+          </div>
           <button
             type="button"
-            className="icon-btn"
-            aria-label={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
-            title={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
-            onClick={() => setTheme(effectiveTheme === 'dark' ? 'light' : 'dark')}
+            className="menu-btn"
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={menuOpen}
+            aria-controls="topbar-menu"
+            onClick={() => setMenuOpen(v => !v)}
           >
-            {effectiveTheme === 'dark' ? (
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-            )}
+            <span aria-hidden="true">{menuOpen ? '✕' : '☰'}</span>
           </button>
+        </div>
+
+        <div className="topbar-menu" id="topbar-menu">
+          <nav className="seg-nav" style={{ '--n': TABS.length, '--i': tabIndex }} aria-label="Main sections">
+            <span className="seg-thumb" aria-hidden="true" />
+            {TABS.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className={`seg-tab ${tab === item.id ? 'on' : ''}`}
+                aria-current={tab === item.id ? 'page' : undefined}
+                onClick={() => navigate(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="top-actions">
+            <span className={`sync-pill ${syncState === 'error' || syncState === 'need-auth' ? 'warn' : ''}`}>
+              <span className={`dot ${syncState === 'saved' ? 'ok' : syncState === 'syncing' ? 'live' : ''}`} />
+              {syncState === 'syncing'
+                ? 'Syncing...'
+                : syncState === 'need-auth'
+                ? 'Session expired'
+                : syncState === 'error'
+                ? 'Sync issue'
+                : 'Connected'}
+              {syncState === 'need-auth' && (
+                <button type="button" className="mini-pill-btn" onClick={handleSignIn}>
+                  Sign in
+                </button>
+              )}
+            </span>
+
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
+              title={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
+              onClick={() => { setTheme(effectiveTheme === 'dark' ? 'light' : 'dark'); setMenuOpen(false); }}
+            >
+              {effectiveTheme === 'dark' ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -644,10 +864,33 @@ export default function App() {
             db={currentDbRef.current}
             revision={revision}
             companies={activeCompanies}
+            resumes={resumes}
             totalActive={totalActive}
             onAdd={handleAdd}
             onUpdate={handleUpdate}
+            onUpdateResume={handleUpdateResumeRecord}
             onDelete={handleRequestDeleteActive}
+            onNavigateResumes={() => navigate('resumes')}
+            onNavigateSettings={() => navigate('settings')}
+            atsEnabled={atsEnabled}
+            byokConfig={byokConfig}
+            onSaveSessionByokConfig={(cfg) => {
+              saveByokConfig(cfg);
+              setByokConfig(cfg);
+            }}
+          />
+        )}
+
+        {tab === 'resumes' && (
+          <Resumes
+            db={currentDbRef.current}
+            revision={revision}
+            onAddResume={handleAddResumeRecord}
+            onUpdateResume={handleUpdateResumeRecord}
+            onToggleAts={handleToggleResumeAts}
+            onDeleteResume={handleRequestDeleteResume}
+            atsEnabled={atsEnabled}
+            byokConfig={byokConfig}
           />
         )}
 
@@ -674,6 +917,7 @@ export default function App() {
             revision={revision}
             totalActive={totalActive}
             totalArchived={totalArchived}
+            totalResumes={totalResumes}
             storageInfo={storageInfo}
             storageLoading={storageLoading}
             syncErr={syncErr}
@@ -685,6 +929,11 @@ export default function App() {
             onEnsureArchiveLoaded={() => ensureArchiveLoaded({ createIfMissing: false })}
             theme={theme}
             onThemeChange={setTheme}
+            atsEnabled={atsEnabled}
+            onAtsEnabledChange={setAtsEnabled}
+            byokConfig={byokConfig}
+            onByokConfigChange={setByokConfig}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
           />
         )}
 
@@ -707,6 +956,25 @@ export default function App() {
         danger={Boolean(dialog?.danger)}
         onConfirm={() => dialog?.onConfirm && dialog.onConfirm()}
         onCancel={() => setDialog(null)}
+      />
+
+      <OnboardingModal
+        isOpen={onboardingOpen}
+        userKey={userKey}
+        atsEnabled={atsEnabled}
+        onToggleAts={setAtsEnabled}
+        theme={theme}
+        onChangeTheme={setTheme}
+        resumeCount={totalResumes}
+        onUploadResumeClick={() => {
+          setOnboardingOpen(false);
+          setOnboardingDismissed(true);
+          navigate('resumes');
+        }}
+        onClose={() => {
+          setOnboardingOpen(false);
+          setOnboardingDismissed(true);
+        }}
       />
     </div>
   );

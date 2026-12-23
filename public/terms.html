@@ -18,30 +18,50 @@
     h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.02em; }
     .meta { color: var(--mute); font-size: 13px; margin: 0 0 22px; }
     h2 { font-size: 17px; margin: 22px 0 8px; }
-    p { margin: 0 0 10px; }
+    p, li { margin: 0 0 10px; }
+    ul { padding-left: 20px; margin: 0 0 12px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: color-mix(in srgb, var(--ink) 7%, transparent); padding: 2px 6px; border-radius: 6px; }
   </style>
 </head>
 <body>
-  <main>
-    <nav><a href="./">&larr; Back to Application Tracker</a> &middot; <a href="./privacy.html">Privacy policy</a> &middot; <a href="./terms.html">Terms of service</a></nav>
-    <h1>Terms of service</h1>
-    <p class="meta">Application Tracker &middot; Last updated 16 December 2026</p>
-    <p>By using Application Tracker, you agree to these terms. The app is maintained by Aseem Mehta (<a href="mailto:aseem.max@gmail.com">aseem.max@gmail.com</a>) as a free personal project.</p>
+<main>
+  <nav><a href="./">&larr; Back to Application Tracker</a> &middot; <a href="./privacy.html">Privacy policy</a> &middot; <a href="./terms.html">Terms of service</a></nav>
+  <h1>Terms of service</h1>
+  <p class="meta">Application Tracker &middot; Last updated 18 December 2026</p>
+  <p>By using Application Tracker, you agree to these terms. The app is maintained by Aseem Mehta (<a href="mailto:aseem.max@gmail.com">aseem.max@gmail.com</a>) as a free personal project.</p>
 
-    <h2>What the app does</h2>
-    <p>Application Tracker lets you record job applications, save job descriptions, archive older records, and view submission counts in your browser.</p>
+  <h2>What the app does and ATS limitations</h2>
+  <p>Application Tracker is a personal workflow utility for logging job applications, saving job descriptions, managing Drive-backed resumes, archiving older records, and viewing submission counts in your browser.</p>
+  <p>Built-in local ATS scores are heuristic approximations and do not reflect actual enterprise ATS rankings or hiring outcomes.</p>
 
-    <h2>Your data</h2>
-    <p>You own all data you enter. It is stored in your own Google Drive and is also subject to <a href="https://policies.google.com/terms">Google's terms</a>. Use <strong>Export JSON</strong> in Settings to keep extra backups. See the <a href="./privacy.html">privacy policy</a> for data details.</p>
+  <h2>Your data and Google Drive responsibility</h2>
+  <ul>
+    <li>You own all data you enter. It is stored in your own Google Drive and is also subject to <a href="https://policies.google.com/terms">Google's terms</a>.</li>
+    <li>You are responsible for your Google account access, OAuth permissions, Drive storage quotas, and keeping extra backups (via <strong>Export JSON</strong> in Settings) before running archive or permanent cleanup actions.</li>
+    <li>Schema migrations (such as adding <code>llm_score_json</code>) run in-browser on load, but you should keep periodic backups before destructive operations.</li>
+    <li>See the <a href="./privacy.html">privacy policy</a> for full data details.</li>
+  </ul>
 
-    <h2>Acceptable use</h2>
-    <p>Use the app lawfully. Do not attack, disrupt, or misuse the site.</p>
+  <h2>BYOK LLM usage, credentials, and costs</h2>
+  <ul>
+    <li>If you use Bring-Your-Own-Key (BYOK) LLM scoring, you supply your own API credentials and bear all usage fees, rate limits, quotas, and compliance obligations under your chosen LLM provider's terms.</li>
+    <li>Direct browser-to-provider calls depend on third-party availability, CORS policies, and endpoint security. Custom endpoints must use HTTPS, except <code>http://localhost</code> or <code>127.0.0.1</code> for local testing.</li>
+  </ul>
 
-    <h2>No warranty and liability limit</h2>
-    <p>The app is provided &ldquo;as is&rdquo; with no warranty. To the extent allowed by law, the maintainer is not liable for data loss or indirect damages.</p>
+  <h2>Redaction limitations</h2>
+  <ul>
+    <li>Automated client-side redaction is best-effort and may miss unusual formats, headers, or identifiers inside resumes or job descriptions.</li>
+    <li>If you disable redaction or acknowledge a pre-send check, you accept responsibility for any personal or confidential data transmitted to your chosen LLM provider.</li>
+  </ul>
 
-    <h2>Changes</h2>
-    <p>The app and these terms may change at any time. The top of this page shows the latest date.</p>
-  </main>
+  <h2>Acceptable use</h2>
+  <p>Use the app lawfully. Do not attack, disrupt, or misuse the site.</p>
+
+  <h2>No warranty and liability limit</h2>
+  <p>The app is provided &ldquo;as is&rdquo; with no warranty of accuracy, uptime, or uninterrupted compatibility with Google Drive or third-party LLM APIs. To the extent allowed by law, the maintainer is not liable for data loss, sync conflicts, leaked credentials on shared or compromised devices, third-party API errors, or indirect damages.</p>
+
+  <h2>Changes</h2>
+  <p>The app and these terms may change at any time. The top of this page shows the latest date.</p>
+</main>
 </body>
 </html>
